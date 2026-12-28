@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { dueAmount } from "./dashboard";
 import { useT, type Key } from "./i18n";
-import { Area, Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, Seg, Sheet, telLink, Toggle, useAct, waLink } from "./ui";
+import { Area, Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, Seg, Sheet, telLink, Toggle, useAct, MessageLinks } from "./ui";
 import { dispatchText, money, parseMoney, type AdminData, type Ride } from "../shared";
 
 const show = (c: number) => (c / 100).toFixed(c % 100 ? 2 : 0);
@@ -240,11 +240,7 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
                       </label>
                       {sent && (
                         <span className="offer-acts">
-                          {x.phone && (
-                            <a className="btn btn-soft" href={waLink(x.phone, dispatchText(r, { full: false, url }))} target="_blank" rel="noreferrer">
-                              <Icon.Chat /> {t("whatsapp")}
-                            </a>
-                          )}
+                          <MessageLinks phone={x.phone} text={dispatchText(r, { full: false, url })} />
                           <Btn kind="soft" disabled={busy} onClick={() => act("assignRide", { id: r.id, driver_id: x.id }, t("s_assigned"))}>
                             {t("mark_accepted")}
                           </Btn>
@@ -282,12 +278,8 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
           <h3>
             {t("driver")}: {driver.name}
           </h3>
-          <div className="pair">
-            {driver.phone && r.status === "assigned" && (
-              <a className="btn btn-soft" href={waLink(driver.phone, dispatchText(r, { full: true }))} target="_blank" rel="noreferrer">
-                <Icon.Chat /> {t("whatsapp")}
-              </a>
-            )}
+          <div className="pair wrap">
+            {r.status === "assigned" && <MessageLinks phone={driver.phone} text={dispatchText(r, { full: true })} />}
             {r.status === "assigned" && <CopyBtn text={dispatchText(r, { full: true })} label="copy_msg" />}
           </div>
           {r.status === "assigned" && (

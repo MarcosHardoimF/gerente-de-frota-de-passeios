@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { PasswordForm } from "./auth";
 import { useT } from "./i18n";
-import { Btn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, waLink } from "./ui";
+import { Btn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, MessageLinks } from "./ui";
 import type { AdminData, Driver, Me } from "../shared";
 
 export function AccountCard({ me }: { me: Me }) {
@@ -113,12 +113,8 @@ function UserSheet({ role, v, onClose }: { role: Role; v: Driver | null; onClose
           <dd>{temp}</dd>
         </dl>
         <p className="muted">{t("temp_hint")}</p>
-        <div className="pair">
-          {f.phone && (
-            <a className="btn btn-soft" href={waLink(f.phone, msg)} target="_blank" rel="noreferrer">
-              <Icon.Chat /> {t("whatsapp")}
-            </a>
-          )}
+        <div className="pair wrap">
+          <MessageLinks phone={f.phone} text={msg} />
           <CopyBtn text={msg} label="copy_msg" />
         </div>
         <Btn className="wide" onClick={onClose}>

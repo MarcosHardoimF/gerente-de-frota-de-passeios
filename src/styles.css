@@ -92,6 +92,8 @@ img { display: block; max-width: 100%; }
 .pair { display: flex; gap: 10px; }
 .pair > * { flex: 1 1 0; min-width: 0; }
 .pair > .btn { padding-inline: 10px; }
+.pair.wrap { flex-wrap: wrap; }
+.pair.wrap > * { flex-basis: 40%; }
 .wide-left > :first-child { flex-grow: 2; }
 
 /* Shell */

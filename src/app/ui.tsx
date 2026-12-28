@@ -15,6 +15,7 @@ import Moon from "@material-symbols/svg-400/outlined/dark_mode.svg?react";
 import Edit from "@material-symbols/svg-400/outlined/edit.svg?react";
 import Group from "@material-symbols/svg-400/outlined/group.svg?react";
 import Home from "@material-symbols/svg-400/outlined/home.svg?react";
+import Sms from "@material-symbols/svg-400/outlined/sms.svg?react";
 import Sun from "@material-symbols/svg-400/outlined/light_mode.svg?react";
 import Taxi from "@material-symbols/svg-400/outlined/local_taxi.svg?react";
 import Menu from "@material-symbols/svg-400/outlined/menu.svg?react";
@@ -25,7 +26,7 @@ import { useT, type Key } from "./i18n";
 import type { OpName } from "../server/api";
 import { addMonths } from "../shared";
 
-export const Icon = { Account, Add, Call, Chat, Check, Left, Right, Close, Copy, Directions, Car, Edit, Group, Home, Taxi, Menu, Payments, Photo, Route, Sun, Moon };
+export const Icon = { Account, Add, Call, Chat, Check, Left, Right, Close, Copy, Directions, Car, Edit, Group, Home, Taxi, Menu, Payments, Photo, Route, Sms, Sun, Moon };
 
 export class RpcError extends Error {}
 export async function rpc<T = unknown>(op: OpName, args: unknown = {}): Promise<T> {
@@ -288,11 +289,28 @@ export function CopyBtn({ text, label }: { text: string; label: Key }) {
   );
 }
 
-/** wa.me needs the country code; ten-digit numbers are treated as US numbers. */
-export function waLink(phone: string, text: string) {
-  let n = phone.replace(/\D/g, "");
-  if (n.length === 10) n = `1${n}`;
-  return `https://wa.me/${n}?text=${encodeURIComponent(text)}`;
+/** Ten-digit numbers are treated as US numbers; others must include the country code. */
+function intlDigits(phone: string) {
+  const n = phone.replace(/\D/g, "");
+  return n.length === 10 ? `1${n}` : n;
+}
+/** Text message (opens Messages on an iPhone) and WhatsApp, both with the text already written. */
+export function MessageLinks({ phone, text }: { phone: string; text: string }) {
+  const { t } = useT();
+  if (!phone) return null;
+  const n = intlDigits(phone);
+  const body = encodeURIComponent(text);
+  return (
+    <>
+      {/* "?&body=" is the form both iPhone and Android accept. */}
+      <a className="btn btn-soft" href={`sms:+${n}?&body=${body}`}>
+        <Icon.Sms /> {t("text_message")}
+      </a>
+      <a className="btn btn-soft" href={`https://wa.me/${n}?text=${body}`} target="_blank" rel="noreferrer">
+        <Icon.Chat /> {t("whatsapp")}
+      </a>
+    </>
+  );
 }
 export const telLink = (phone: string) => `tel:${phone.replace(/[^\d+]/g, "")}`;
 export const mapLink = (to: string) => `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(to)}`;

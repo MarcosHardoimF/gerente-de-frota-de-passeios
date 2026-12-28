@@ -194,6 +194,7 @@ const D = {
   temp_title: ["Send this access", "Envie este acesso"],
   temp_hint: ["They choose their own password on first sign in. This one is not shown again.", "No primeiro acesso, a pessoa escolhe a própria senha. Esta não aparece de novo."],
   temp_password: ["Temporary password", "Senha provisória"],
+  text_message: ["Message", "Mensagem"],
   whatsapp: ["WhatsApp", "WhatsApp"],
   done: ["Done", "Pronto"],
   language: ["Language", "Idioma"],
