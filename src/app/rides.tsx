@@ -1,0 +1,417 @@
+import { useState } from "react";
+import { dueAmount } from "./dashboard";
+import { useT, type Key } from "./i18n";
+import { Area, Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, Seg, Sheet, telLink, Toggle, useAct, waLink } from "./ui";
+import { dispatchText, money, parseMoney, type AdminData, type Ride } from "../shared";
+
+const show = (c: number) => (c / 100).toFixed(c % 100 ? 2 : 0);
+
+function useStatus(r: Ride, d: AdminData) {
+  const offers = d.offers.filter((o) => o.ride_id === r.id);
+  const waiting = offers.some((o) => o.status === "offered");
+  const key = r.status === "open" && waiting ? "offered" : r.status;
+  return { key, offers };
+}
+
+export function RideCard({ r, d, onOpen }: { r: Ride; d: AdminData; onOpen: () => void }) {
+  const { t, day, time } = useT();
+  const { key } = useStatus(r, d);
+  const driver = d.drivers.find((x) => x.id === r.driver_id);
+  const late = r.date < d.today && (r.status === "open" || r.status === "assigned");
+  return (
+    <button type="button" className="ride" onClick={onOpen}>
+      <span className="ride-top">
+        <strong>
+          {r.date === d.today ? t("today") : day(r.date)}, {time(r.time)}
+          {late && <em> {t("late")}</em>}
+        </strong>
+        <span className={`chip s-${key}`}>{t(`s_${key}` as Key)}</span>
+      </span>
+      <span className="ride-name">
+        {r.passenger}
+        {driver && <small> · {driver.name}</small>}
+      </span>
+      <Trip from={r.pickup} to={r.dropoff} />
+      <span className="ride-money">
+        <span>{r.collect ? `${t("collect")} ${money(r.total_cents)}` : t("prepaid")}</span>
+        <span>
+          {t("driver_gets")} {money(r.driver_cents)} · {t("you_keep")} <b>{money(r.total_cents - r.driver_cents)}</b>
+        </span>
+      </span>
+    </button>
+  );
+}
+
+export function Trip({ from, to, note }: { from: string; to: string; note?: string }) {
+  return (
+    <span className="trip">
+      <span>
+        {from}
+        {note && <small>{note}</small>}
+      </span>
+      <span>{to}</span>
+    </span>
+  );
+}
+
+export function Rides({ d, month, setMonth }: { d: AdminData; month: string; setMonth: (m: string) => void }) {
+  const { t } = useT();
+  const [view, setView] = useState<"upcoming" | "settle" | "history">("upcoming");
+  const [open, setOpen] = useState<string | null>(null);
+  const [edit, setEdit] = useState<Ride | "new" | null>(null);
+  const upcoming = d.rides.filter((r) => r.status === "open" || r.status === "assigned");
+  const settle = d.rides.filter((r) => r.status === "completed" && !r.settled_at && dueAmount(r) > 0);
+  const history = d.rides.filter((r) => (r.status === "completed" || r.status === "cancelled") && r.date.startsWith(month)).reverse();
+  const current = d.rides.find((r) => r.id === open);
+  const list = view === "upcoming" ? upcoming : history;
+  return (
+    <>
+      <header className="title">
+        <h1>{t("biz_rides")}</h1>
+        <Btn onClick={() => setEdit("new")}>
+          <Icon.Add /> {t("new_ride")}
+        </Btn>
+      </header>
+      <Seg
+        label={t("rides")}
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "upcoming", label: t("upcoming"), count: upcoming.length },
+          { value: "settle", label: t("settle"), count: settle.length },
+          { value: "history", label: t("history") },
+        ]}
+      />
+      {view === "history" && <MonthNav month={month} setMonth={setMonth} />}
+      {view === "settle" ? (
+        <SettleList rides={settle} d={d} onOpen={setOpen} />
+      ) : list.length === 0 ? (
+        <Empty title={t(view === "upcoming" ? "no_upcoming" : "no_history")}>{view === "upcoming" && <Btn onClick={() => setEdit("new")}>{t("new_ride")}</Btn>}</Empty>
+      ) : (
+        <div className="stack">
+          {list.map((r) => (
+            <RideCard key={r.id} r={r} d={d} onOpen={() => setOpen(r.id)} />
+          ))}
+        </div>
+      )}
+      {current && !edit && <RideSheet r={current} d={d} onClose={() => setOpen(null)} onEdit={() => setEdit(current)} />}
+      {edit && (
+        <RideForm
+          r={edit === "new" ? null : edit}
+          today={d.today}
+          onClose={() => setEdit(null)}
+          onSaved={(rid) => {
+            setEdit(null);
+            setView("upcoming");
+            setOpen(rid);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function SettleList({ rides, d, onOpen }: { rides: Ride[]; d: AdminData; onOpen: (id: string) => void }) {
+  const { t, day } = useT();
+  const { act, busy } = useAct();
+  if (rides.length === 0) return <Empty title={t("no_settle")} />;
+  const ids = [...new Set(rides.map((r) => r.driver_id))];
+  return (
+    <div className="stack">
+      {ids.map((did) => {
+        const list = rides.filter((r) => r.driver_id === did);
+        const name = d.drivers.find((x) => x.id === did)?.name ?? t("driver");
+        // Positive: the driver holds commission. Negative: the driver is still to be paid.
+        const net = list.reduce((s, r) => s + (r.collect ? 1 : -1) * dueAmount(r), 0);
+        return (
+          <section key={did} className="card">
+            <div className="card-head">
+              <h2>{net >= 0 ? `${name} ${net ? t("owes_you") : ""}` : `${t("you_owe")} ${name}`}</h2>
+              <strong className="num">{net ? money(Math.abs(net)) : t("even")}</strong>
+            </div>
+            <ul className="rows">
+              {list.map((r) => (
+                <li key={r.id}>
+                  <button type="button" className="row" onClick={() => onOpen(r.id)}>
+                    <span className="grow">
+                      <strong>{r.passenger}</strong>
+                      <small>
+                        {day(r.date)} · {t(r.collect ? "my_commission" : "pay_driver")}
+                      </small>
+                    </span>
+                    <span className="num">
+                      {r.collect ? "+" : "−"}
+                      {money(dueAmount(r))}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <ConfirmBtn kind="soft" disabled={busy} confirm={t("confirm_settle")} onConfirm={() => act("settleRides", { ids: list.map((r) => r.id), settled: true }, t("settled"))}>
+              {t("settle_all")}
+            </ConfirmBtn>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: () => void; onEdit: () => void }) {
+  const { t, dayLong, time } = useT();
+  const { act, busy } = useAct();
+  const { key, offers } = useStatus(r, d);
+  const [picked, setPicked] = useState<string[]>([]);
+  const driver = d.drivers.find((x) => x.id === r.driver_id);
+  const active = d.drivers.filter((x) => x.active);
+  const offerable = active.filter((x) => offers.find((o) => o.driver_id === x.id)?.status !== "offered");
+  const url = window.location.origin;
+  const status = (s: string, msg?: string) => act("setRideStatus", { id: r.id, status: s }, msg);
+  return (
+    <Sheet title={r.passenger} onClose={onClose}>
+      <div className="ride-detail">
+        <span className={`chip s-${key}`}>{t(`s_${key}` as Key)}</span>
+        <p className="when">
+          {dayLong(r.date)}, {time(r.time)}
+        </p>
+        <Trip from={r.pickup} to={r.dropoff} note={r.pickup_note} />
+        <p>
+          {r.pax} {t(r.pax === 1 ? "one_person" : "people")}
+          {r.notes && `. ${r.notes}`}
+        </p>
+        {r.private_note && (
+          <p className="muted small">
+            {t("private_note")}: {r.private_note}
+          </p>
+        )}
+        <dl className="split">
+          <div>
+            <dt>{r.collect ? `${t("collect")}${r.plus_tip ? ` (${t("d_tip")})` : ""}` : t("client_paid")}</dt>
+            <dd>{money(r.total_cents)}</dd>
+          </div>
+          <div>
+            <dt>{t("driver_gets")}</dt>
+            <dd>{money(r.driver_cents)}</dd>
+          </div>
+          <div>
+            <dt>{t("you_keep")}</dt>
+            <dd>{money(r.total_cents - r.driver_cents)}</dd>
+          </div>
+        </dl>
+        <div className="pair">
+          {r.phone && (
+            <a className="btn btn-soft" href={telLink(r.phone)}>
+              <Icon.Call /> {t("call")}
+            </a>
+          )}
+          {r.status !== "cancelled" && (
+            <Btn kind="soft" onClick={onEdit}>
+              <Icon.Edit /> {t("edit_ride")}
+            </Btn>
+          )}
+        </div>
+      </div>
+
+      {r.status === "open" && (
+        <section className="block">
+          <h3>{t("send_to")}</h3>
+          {active.length === 0 ? (
+            <p className="muted">{t("no_drivers")}</p>
+          ) : (
+            <>
+              <p className="muted small">{t("send_hint")}</p>
+              <ul className="rows">
+                {active.map((x) => {
+                  const o = offers.find((y) => y.driver_id === x.id);
+                  const sent = o?.status === "offered";
+                  return (
+                    <li key={x.id} className="offer">
+                      <label>
+                        <input
+                          type="checkbox"
+                          disabled={sent}
+                          checked={sent || picked.includes(x.id)}
+                          onChange={(e) => setPicked(e.target.checked ? [...picked, x.id] : picked.filter((p) => p !== x.id))}
+                        />
+                        <span className="grow">
+                          <strong>{x.name}</strong>
+                          <small>{o ? t(`o_${o.status}` as Key) : x.vehicle}</small>
+                        </span>
+                      </label>
+                      {sent && (
+                        <span className="offer-acts">
+                          {x.phone && (
+                            <a className="btn btn-soft" href={waLink(x.phone, dispatchText(r, { full: false, url }))} target="_blank" rel="noreferrer">
+                              <Icon.Chat /> {t("whatsapp")}
+                            </a>
+                          )}
+                          <Btn kind="soft" disabled={busy} onClick={() => act("assignRide", { id: r.id, driver_id: x.id }, t("s_assigned"))}>
+                            {t("mark_accepted")}
+                          </Btn>
+                          <Btn kind="text" disabled={busy} onClick={() => act("withdrawOffer", { id: r.id, driver_id: x.id })}>
+                            {t("withdraw")}
+                          </Btn>
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {offerable.length > 0 && (
+                <div className="pair">
+                  <Btn kind="soft" onClick={() => setPicked(offerable.map((x) => x.id))}>
+                    {t("select_all")}
+                  </Btn>
+                  <Btn
+                    disabled={busy || picked.length === 0}
+                    onClick={async () => {
+                      if (await act("offerRide", { id: r.id, driver_ids: picked }, t("sent"))) setPicked([]);
+                    }}
+                  >
+                    {t("send")} {picked.length > 0 && `(${picked.length})`}
+                  </Btn>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {driver && r.status !== "cancelled" && (
+        <section className="block">
+          <h3>
+            {t("driver")}: {driver.name}
+          </h3>
+          <div className="pair">
+            {driver.phone && r.status === "assigned" && (
+              <a className="btn btn-soft" href={waLink(driver.phone, dispatchText(r, { full: true }))} target="_blank" rel="noreferrer">
+                <Icon.Chat /> {t("whatsapp")}
+              </a>
+            )}
+            {r.status === "assigned" && <CopyBtn text={dispatchText(r, { full: true })} label="copy_msg" />}
+          </div>
+          {r.status === "assigned" && (
+            <Btn className="wide" disabled={busy} onClick={() => status("completed", t("s_completed"))}>
+              {t("mark_done")}
+            </Btn>
+          )}
+          {r.status === "completed" && dueAmount(r) > 0 && (
+            <Btn className="wide" kind={r.settled_at ? "soft" : "main"} disabled={busy} onClick={() => act("settleRides", { ids: [r.id], settled: !r.settled_at }, r.settled_at ? undefined : t("settled"))}>
+              {r.settled_at ? `${t("settled")}. ${t("undo_settle")}` : `${t(r.collect ? "got_commission" : "paid_driver")}: ${money(dueAmount(r))}`}
+            </Btn>
+          )}
+        </section>
+      )}
+
+      <div className="foot-acts">
+        {r.status === "completed" && !r.settled_at && (
+          <Btn kind="text" disabled={busy} onClick={() => status("assigned")}>
+            {t("undo_done")}
+          </Btn>
+        )}
+        {(r.status === "assigned" || r.status === "cancelled") && (
+          <ConfirmBtn disabled={busy} confirm={t("confirm_reopen")} onConfirm={() => status("open")}>
+            {t(r.status === "assigned" ? "reopen" : "reopen_cancelled")}
+          </ConfirmBtn>
+        )}
+        {(r.status === "open" || r.status === "assigned") && (
+          <ConfirmBtn disabled={busy} confirm={t("confirm_cancel")} onConfirm={() => status("cancelled", t("s_cancelled"))}>
+            {t("cancel_ride")}
+          </ConfirmBtn>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: string; onClose: () => void; onSaved: (id: string) => void }) {
+  const { t } = useT();
+  const { act, busy } = useAct();
+  const [collect, setCollect] = useState(r ? !!r.collect : false);
+  const [tip, setTip] = useState(r ? !!r.plus_tip : true);
+  const [f, setF] = useState({
+    date: r?.date ?? today,
+    time: r?.time ?? "",
+    passenger: r?.passenger ?? "",
+    phone: r?.phone ?? "",
+    pax: String(r?.pax ?? 1),
+    pickup: r?.pickup ?? "",
+    pickup_note: r?.pickup_note ?? "",
+    dropoff: r?.dropoff ?? "",
+    notes: r?.notes ?? "",
+    private_note: r?.private_note ?? "",
+    total: r ? show(r.total_cents) : "",
+    pay: r && !r.collect ? show(r.driver_cents) : "",
+    commission: r && r.collect ? show(r.total_cents - r.driver_cents) : "",
+  });
+  const set = (k: keyof typeof f) => (v: string) => setF((o) => ({ ...o, [k]: v }));
+  const total = parseMoney(f.total);
+  const part = parseMoney(collect ? f.commission : f.pay);
+  const other = total !== null && part !== null ? total - part : null;
+  return (
+    <Sheet title={t(r ? "edit_ride" : "new_ride")} onClose={onClose}>
+      <Form
+        busy={busy}
+        label={t("save")}
+        onSubmit={async () => {
+          const { total: _t, pay: _p, commission: _c, pax, ...rest } = f;
+          const saved = await act<{ id: string }>(
+            "saveRide",
+            {
+              ...rest,
+              id: r?.id ?? null,
+              pax: Number(pax),
+              collect,
+              plus_tip: tip,
+              total_cents: total ?? -1,
+              driver_cents: collect ? (other ?? -1) : (part ?? -1),
+            },
+            t("saved"),
+          );
+          if (saved) onSaved(saved.id);
+        }}
+      >
+        <div className="pair">
+          <Field label={t("date")} type="date" value={f.date} onChange={set("date")} required />
+          <Field label={t("time")} type="time" value={f.time} onChange={set("time")} required />
+        </div>
+        <Field label={t("passenger")} value={f.passenger} onChange={set("passenger")} required maxLength={80} autoComplete="off" />
+        <div className="pair wide-left">
+          <Field label={t("phone")} type="tel" value={f.phone} onChange={set("phone")} maxLength={40} autoComplete="off" />
+          <Field label={t("pax")} value={f.pax} onChange={set("pax")} required inputMode="numeric" pattern="[1-9]|[1-5]\d|60" />
+        </div>
+        <Field label={t("from")} value={f.pickup} onChange={set("pickup")} required maxLength={300} autoComplete="off" placeholder="FLL JetBlue 300" />
+        <Field label={t("pickup_note")} value={f.pickup_note} onChange={set("pickup_note")} maxLength={200} placeholder={t("pickup_ph")} />
+        <Field label={t("to")} value={f.dropoff} onChange={set("dropoff")} required maxLength={300} autoComplete="off" placeholder="MIA" />
+        <Area label={t("notes_driver")} value={f.notes} onChange={set("notes")} placeholder={t("notes_ph")} />
+        <fieldset>
+          <legend>{t("payment")}</legend>
+          <Seg
+            label={t("payment")}
+            value={collect ? "collect" : "prepaid"}
+            onChange={(v) => setCollect(v === "collect")}
+            options={[
+              { value: "prepaid", label: t("prepaid") },
+              { value: "collect", label: t("collect") },
+            ]}
+          />
+          <div className="pair">
+            <MoneyField label={t(collect ? "collect_amount" : "client_paid")} value={f.total} onChange={set("total")} required />
+            {collect ? (
+              <MoneyField key="c" label={t("my_commission")} value={f.commission} onChange={set("commission")} required />
+            ) : (
+              <MoneyField key="p" label={t("pay_driver")} value={f.pay} onChange={set("pay")} required />
+            )}
+          </div>
+          {collect && <Toggle label={t("plus_tip")} checked={tip} onChange={setTip} />}
+          {other !== null && (
+            <p className="result" data-bad={other < 0 || undefined}>
+              {t(collect ? "driver_gets" : "you_keep")} <strong>{money(other)}</strong>
+            </p>
+          )}
+        </fieldset>
+        <Area label={t("private_note")} value={f.private_note} onChange={set("private_note")} />
+      </Form>
+    </Sheet>
+  );
+}

@@ -1,0 +1,605 @@
+import type { D1Database } from "@cloudflare/workers-types";
+import { z } from "zod";
+import {
+  clearAttempts,
+  clearCookie,
+  cleanCode,
+  createSession,
+  currentUser,
+  hashPassword,
+  randomCode,
+  safeEqual,
+  sha256,
+  tokenHash,
+  tooManyAttempts,
+  verifyPassword,
+} from "./auth";
+import { addMonths, CATEGORIES, type DriverRide, type Me, type Ride } from "../shared";
+
+export type Env = {
+  DB: D1Database;
+  /** SHA-256 of the one-time activation code. It only works while no admin exists. */
+  SETUP_HASH?: string;
+};
+
+class ApiError extends Error {
+  constructor(
+    public code: string,
+    public status = 400,
+  ) {
+    super(code);
+  }
+}
+type Ctx = { db: D1Database; setupHash: string; request: Request; me: Me; setCookie: (c: string) => void };
+
+const id = z.string().min(1).max(80);
+const text = (max: number) => z.string().trim().max(max);
+const name = z.string().trim().min(1).max(80);
+const cents = z.number().int().min(0).max(100_000_000);
+const username = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9._@+-]{3,60}$/);
+const password = z.string().min(8).max(200);
+const date = z
+  .string()
+  .regex(/^20\d\d-\d\d-\d\d$/)
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  });
+const month = z.string().regex(/^20\d\d-(0[1-9]|1[0-2])$/);
+
+/** The business runs in South Florida, so "today" is Eastern time. */
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+
+const changed = (r: { meta: { changes?: number } }) => (r.meta.changes ?? 0) > 0;
+
+/** Posts each car's monthly payment and insurance once per month, on its due day. */
+async function postRecurring(db: D1Database) {
+  const now = today();
+  const { results } = await db
+    .prepare(
+      `SELECT id, business, payment_cents, insurance_cents, due_day, post_from FROM vehicles
+       WHERE active = 1 AND (last_posted IS NULL OR last_posted < ?)`,
+    )
+    .bind(now)
+    .all<{ id: string; business: string; payment_cents: number; insurance_cents: number; due_day: number; post_from: string }>();
+  const thisMonth = now.slice(0, 7);
+  const jobs = [];
+  for (const v of results) {
+    for (let m = v.post_from, i = 0; m <= thisMonth && i < 36; m = addMonths(m, 1), i++) {
+      const due = `${m}-${String(v.due_day).padStart(2, "0")}`;
+      if (due > now) continue;
+      for (const [cat, amount] of [
+        ["payment", v.payment_cents],
+        ["insurance", v.insurance_cents],
+      ] as const) {
+        if (amount > 0)
+          jobs.push(
+            db
+              .prepare(
+                `INSERT OR IGNORE INTO tx (id, business, vehicle_id, kind, category, amount_cents, date, auto, created_at)
+                 VALUES (?, ?, ?, 'out', ?, ?, ?, 1, ?)`,
+              )
+              .bind(`auto:${v.id}:${cat}:${m}`, v.business, v.id, cat, amount, due, Date.now()),
+          );
+      }
+    }
+    jobs.push(
+      db.prepare("UPDATE vehicles SET last_posted = ?, post_from = ? WHERE id = ?").bind(now, thisMonth, v.id),
+    );
+  }
+  if (jobs.length) await db.batch(jobs);
+}
+
+async function saveImage(db: D1Database, dataUrl: string): Promise<string> {
+  const m = dataUrl.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+=*)$/);
+  if (!m || m[1].length > 600_000 || !m[1].startsWith("/9j/")) throw new ApiError("bad_image");
+  const key = crypto.randomUUID();
+  await db
+    .prepare("INSERT INTO images (id, mime, data, created_at) VALUES (?, 'image/jpeg', ?, ?)")
+    .bind(key, m[1], Date.now())
+    .run();
+  return key;
+}
+
+function op<S extends z.ZodType>(
+  role: "public" | "any" | "admin" | "driver",
+  schema: S,
+  run: (args: z.infer<S>, c: Ctx) => Promise<unknown>,
+) {
+  return { role, schema, run: run as (args: unknown, c: Ctx) => Promise<unknown> };
+}
+const none = z.object({});
+
+const rideInput = z
+  .object({
+    id: id.nullable(),
+    date,
+    time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+    passenger: name,
+    phone: text(40),
+    pax: z.number().int().min(1).max(60),
+    pickup: z.string().trim().min(1).max(300),
+    pickup_note: text(200),
+    dropoff: z.string().trim().min(1).max(300),
+    notes: text(500),
+    private_note: text(500),
+    collect: z.boolean(),
+    plus_tip: z.boolean(),
+    total_cents: cents,
+    driver_cents: cents,
+  })
+  .refine((r) => !r.collect || r.driver_cents <= r.total_cents);
+
+const ops = {
+  me: op("public", none, async (_, c) => {
+    const me = await currentUser(c.db, c.request);
+    if (me) return { me, ready: true };
+    const admin = await c.db.prepare("SELECT 1 AS x FROM users WHERE role = 'admin'").first();
+    return { me: null, ready: !!admin };
+  }),
+
+  setup: op("public", z.object({ code: text(80), name, username, password }), async (a, c) => {
+    if (await tooManyAttempts(c.db, c.request, "#setup")) throw new ApiError("too_many", 429);
+    const exists = await c.db.prepare("SELECT 1 AS x FROM users WHERE role = 'admin'").first();
+    if (exists) throw new ApiError("already_setup", 409);
+    if (!safeEqual(await sha256(cleanCode(a.code)), c.setupHash)) throw new ApiError("bad_code", 403);
+    const recovery = randomCode();
+    const uid = crypto.randomUUID();
+    const made = await c.db
+      .prepare(
+        `INSERT INTO users (id, role, name, username, pass_hash, recovery_hash, created_at)
+         SELECT ?, 'admin', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')`,
+      )
+      .bind(uid, a.name, a.username, await hashPassword(a.password), await sha256(cleanCode(recovery)), Date.now())
+      .run();
+    if (!changed(made)) throw new ApiError("already_setup", 409);
+    c.setCookie(await createSession(c.db, uid));
+    return { recovery };
+  }),
+
+  login: op("public", z.object({ username: text(80).toLowerCase(), password: z.string().max(200) }), async (a, c) => {
+    if (await tooManyAttempts(c.db, c.request, a.username)) throw new ApiError("too_many", 429);
+    const u = await c.db
+      .prepare("SELECT id, pass_hash, active FROM users WHERE username = ?")
+      .bind(a.username)
+      .first<{ id: string; pass_hash: string; active: number }>();
+    const ok = await verifyPassword(a.password, u?.pass_hash ?? null);
+    if (!ok || !u?.active) throw new ApiError("bad_login", 401);
+    await clearAttempts(c.db, c.request, a.username);
+    c.setCookie(await createSession(c.db, u.id));
+    return {};
+  }),
+
+  recover: op("public", z.object({ username, code: text(80), password }), async (a, c) => {
+    if (await tooManyAttempts(c.db, c.request, a.username)) throw new ApiError("too_many", 429);
+    const u = await c.db
+      .prepare("SELECT id, recovery_hash FROM users WHERE username = ? AND role = 'admin' AND active = 1 AND recovery_hash IS NOT NULL")
+      .bind(a.username)
+      .first<{ id: string; recovery_hash: string }>();
+    if (!u || !safeEqual(await sha256(cleanCode(a.code)), u.recovery_hash)) throw new ApiError("bad_code", 403);
+    const recovery = randomCode();
+    await c.db.batch([
+      c.db
+        .prepare("UPDATE users SET pass_hash = ?, recovery_hash = ? WHERE id = ?")
+        .bind(await hashPassword(a.password), await sha256(cleanCode(recovery)), u.id),
+      c.db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(u.id),
+    ]);
+    c.setCookie(await createSession(c.db, u.id));
+    return { recovery };
+  }),
+
+  logout: op("any", none, async (_, c) => {
+    await c.db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await tokenHash(c.request)).run();
+    c.setCookie(clearCookie);
+    return {};
+  }),
+
+  changePassword: op("any", z.object({ current: z.string().max(200), password }), async (a, c) => {
+    if (await tooManyAttempts(c.db, c.request, c.me.username)) throw new ApiError("too_many", 429);
+    const u = await c.db.prepare("SELECT pass_hash, recovery_hash FROM users WHERE id = ?")
+      .bind(c.me.id)
+      .first<{ pass_hash: string; recovery_hash: string | null }>();
+    if (!(await verifyPassword(a.current, u?.pass_hash ?? null))) throw new ApiError("bad_password", 403);
+    if (a.current === a.password) throw new ApiError("same_password");
+    await clearAttempts(c.db, c.request, c.me.username);
+    // Admins created by another admin get their own recovery code here.
+    const recovery = c.me.role === "admin" && !u?.recovery_hash ? randomCode() : null;
+    // Signs out every other device.
+    await c.db.batch([
+      c.db.prepare("UPDATE users SET pass_hash = ?, must_change = 0, recovery_hash = COALESCE(?, recovery_hash) WHERE id = ?")
+        .bind(await hashPassword(a.password), recovery && (await sha256(cleanCode(recovery))), c.me.id),
+      c.db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(c.me.id),
+    ]);
+    c.setCookie(await createSession(c.db, c.me.id));
+    return { recovery };
+  }),
+
+  /** Six months ending in `month`, plus every ride that still needs attention. */
+  adminData: op("admin", z.object({ month }), async (a, c) => {
+    await postRecurring(c.db);
+    const from = `${addMonths(a.month, -5)}-01`;
+    const to = `${a.month}-31`;
+    const now = today();
+    const pending = `((date BETWEEN ?1 AND ?2) OR (status IN ('open','assigned')) OR (status = 'completed' AND settled_at IS NULL))`;
+    const [vehicles, drivers, tx, rides, offers, admins] = await c.db.batch([
+      c.db.prepare(
+        `SELECT id, business, name, year, plate, payment_cents, insurance_cents, due_day, active, image_id
+         FROM vehicles ORDER BY active DESC, name`,
+      ),
+      c.db.prepare("SELECT id, name, username, phone, vehicle, active FROM users WHERE role = 'driver' ORDER BY active DESC, name"),
+      c.db
+        .prepare(
+          `SELECT id, business, vehicle_id, kind, category, amount_cents, date, note, auto FROM tx
+           WHERE deleted_at IS NULL AND date BETWEEN ? AND ? ORDER BY date DESC, created_at DESC`,
+        )
+        .bind(from, to),
+      c.db.prepare(`SELECT * FROM rides WHERE ${pending} ORDER BY date, time`).bind(from, to),
+      c.db
+        .prepare(`SELECT ride_id, driver_id, status, sent_at FROM offers WHERE ride_id IN (SELECT id FROM rides WHERE ${pending})`)
+        .bind(from, to),
+      c.db.prepare("SELECT id, name, username, phone, vehicle, active FROM users WHERE role = 'admin' ORDER BY created_at"),
+    ]);
+    return {
+      admins: admins.results,
+      today: now,
+      vehicles: vehicles.results,
+      drivers: drivers.results,
+      tx: tx.results,
+      rides: rides.results,
+      offers: offers.results,
+    };
+  }),
+
+  saveVehicle: op(
+    "admin",
+    z.object({
+      id: id.nullable(),
+      business: z.enum(["turo", "uber"]),
+      name,
+      year: text(4),
+      plate: text(20),
+      payment_cents: cents,
+      insurance_cents: cents,
+      due_day: z.number().int().min(1).max(28),
+      active: z.boolean(),
+      image: z.string().max(700_000).nullable(),
+    }),
+    async (a, c) => {
+      // Catch up on past months at the old amounts before they change.
+      await postRecurring(c.db);
+      const image = a.image ? await saveImage(c.db, a.image) : null;
+      const vals = [a.name, a.year, a.plate, a.payment_cents, a.insurance_cents, a.due_day, a.active ? 1 : 0];
+      const ym = today().slice(0, 7);
+      if (a.id) {
+        const old = await c.db.prepare("SELECT image_id FROM vehicles WHERE id = ?").bind(a.id).first<{ image_id: string | null }>();
+        if (!old) throw new ApiError("not_found", 404);
+        await c.db
+          .prepare(
+            `UPDATE vehicles SET name=?, year=?, plate=?, payment_cents=?, insurance_cents=?, due_day=?, active=?,
+             image_id=COALESCE(?, image_id), post_from=?, last_posted=NULL WHERE id=?`,
+          )
+          .bind(...vals, image, ym, a.id)
+          .run();
+        if (image && old.image_id) await c.db.prepare("DELETE FROM images WHERE id = ?").bind(old.image_id).run();
+        return { id: a.id };
+      }
+      const vid = crypto.randomUUID();
+      await c.db
+        .prepare(
+          `INSERT INTO vehicles (name, year, plate, payment_cents, insurance_cents, due_day, active, image_id, post_from, id, business, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(...vals, image, ym, vid, a.business, Date.now())
+        .run();
+      return { id: vid };
+    },
+  ),
+
+  saveTx: op(
+    "admin",
+    z
+      .object({
+        id: id.nullable(),
+        business: z.enum(["turo", "uber"]),
+        vehicle_id: id.nullable(),
+        kind: z.enum(["in", "out"]),
+        category: z.string().max(20),
+        amount_cents: cents.min(1),
+        date,
+        note: text(200),
+      })
+      .refine((t) => CATEGORIES[t.business][t.kind].includes(t.category)),
+    async (a, c) => {
+      if (a.vehicle_id) {
+        const v = await c.db.prepare("SELECT 1 AS x FROM vehicles WHERE id = ? AND business = ?").bind(a.vehicle_id, a.business).first();
+        if (!v) throw new ApiError("not_found", 404);
+      }
+      if (a.id) {
+        const r = await c.db
+          .prepare("UPDATE tx SET vehicle_id=?, kind=?, category=?, amount_cents=?, date=?, note=? WHERE id=? AND deleted_at IS NULL")
+          .bind(a.vehicle_id, a.kind, a.category, a.amount_cents, a.date, a.note, a.id)
+          .run();
+        if (!changed(r)) throw new ApiError("not_found", 404);
+        return {};
+      }
+      await c.db
+        .prepare(
+          "INSERT INTO tx (id, business, vehicle_id, kind, category, amount_cents, date, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(crypto.randomUUID(), a.business, a.vehicle_id, a.kind, a.category, a.amount_cents, a.date, a.note, Date.now())
+        .run();
+      return {};
+    },
+  ),
+
+  // Kept as a hidden row so a deleted monthly entry is not posted again.
+  deleteTx: op("admin", z.object({ id }), async (a, c) => {
+    await c.db.prepare("UPDATE tx SET deleted_at = ? WHERE id = ?").bind(Date.now(), a.id).run();
+    return {};
+  }),
+
+  saveRide: op("admin", rideInput, async (a, c) => {
+    const vals = [
+      a.date, a.time, a.passenger, a.phone, a.pax, a.pickup, a.pickup_note, a.dropoff, a.notes, a.private_note,
+      a.collect ? 1 : 0, a.collect && a.plus_tip ? 1 : 0, a.total_cents, a.driver_cents, crypto.randomUUID(),
+    ];
+    if (a.id) {
+      const r = await c.db
+        .prepare(
+          `UPDATE rides SET date=?, time=?, passenger=?, phone=?, pax=?, pickup=?, pickup_note=?, dropoff=?, notes=?,
+           private_note=?, collect=?, plus_tip=?, total_cents=?, driver_cents=?, rev=? WHERE id=?`,
+        )
+        .bind(...vals, a.id)
+        .run();
+      if (!changed(r)) throw new ApiError("not_found", 404);
+      return { id: a.id };
+    }
+    const rid = crypto.randomUUID();
+    await c.db
+      .prepare(
+        `INSERT INTO rides (date, time, passenger, phone, pax, pickup, pickup_note, dropoff, notes, private_note,
+         collect, plus_tip, total_cents, driver_cents, rev, id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .bind(...vals, rid, Date.now())
+      .run();
+    return { id: rid };
+  }),
+
+  offerRide: op("admin", z.object({ id, driver_ids: z.array(id).min(1).max(100) }), async (a, c) => {
+    const now = Date.now();
+    await c.db.batch(
+      a.driver_ids.map((d) =>
+        c.db
+          .prepare(
+            `INSERT INTO offers (ride_id, driver_id, status, sent_at)
+             SELECT r.id, u.id, 'offered', ? FROM rides r, users u
+             WHERE r.id = ? AND r.status = 'open' AND u.id = ? AND u.role = 'driver' AND u.active = 1
+             ON CONFLICT (ride_id, driver_id) DO UPDATE SET status = 'offered', sent_at = excluded.sent_at`,
+          )
+          .bind(now, a.id, d),
+      ),
+    );
+    return {};
+  }),
+
+  withdrawOffer: op("admin", z.object({ id, driver_id: id }), async (a, c) => {
+    await c.db.prepare("DELETE FROM offers WHERE ride_id = ? AND driver_id = ? AND status != 'accepted'").bind(a.id, a.driver_id).run();
+    return {};
+  }),
+
+  /** Direct assignment, for when the driver already said yes by phone. */
+  assignRide: op("admin", z.object({ id, driver_id: id }), async (a, c) => {
+    const r = await c.db
+      .prepare(
+        `UPDATE rides SET driver_id = ?1, status = 'assigned' WHERE id = ?2 AND status = 'open'
+         AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND role = 'driver' AND active = 1)`,
+      )
+      .bind(a.driver_id, a.id)
+      .run();
+    if (!changed(r)) throw new ApiError("taken", 409);
+    await c.db
+      .prepare(
+        `INSERT INTO offers (ride_id, driver_id, status, sent_at) VALUES (?, ?, 'accepted', ?)
+         ON CONFLICT (ride_id, driver_id) DO UPDATE SET status = 'accepted'`,
+      )
+      .bind(a.id, a.driver_id, Date.now())
+      .run();
+    return {};
+  }),
+
+  setRideStatus: op("admin", z.object({ id, status: z.enum(["open", "completed", "cancelled", "assigned"]) }), async (a, c) => {
+    if (a.status === "open") {
+      // Reopen: the ride goes back to having no driver and no pending offers.
+      await c.db.batch([
+        c.db.prepare("UPDATE rides SET status = 'open', driver_id = NULL, settled_at = NULL WHERE id = ?").bind(a.id),
+        c.db.prepare("DELETE FROM offers WHERE ride_id = ?").bind(a.id),
+      ]);
+      return {};
+    }
+    const allowed = { completed: "'assigned'", assigned: "'completed'", cancelled: "'open','assigned'" }[a.status];
+    const r = await c.db
+      .prepare(`UPDATE rides SET status = ?, settled_at = NULL WHERE id = ? AND status IN (${allowed})`)
+      .bind(a.status, a.id)
+      .run();
+    if (!changed(r)) throw new ApiError("taken", 409);
+    return {};
+  }),
+
+  settleRides: op("admin", z.object({ ids: z.array(id).min(1).max(500), settled: z.boolean() }), async (a, c) => {
+    await c.db.batch(
+      a.ids.map((r) =>
+        c.db.prepare("UPDATE rides SET settled_at = ? WHERE id = ? AND status = 'completed'").bind(a.settled ? Date.now() : null, r),
+      ),
+    );
+    return {};
+  }),
+
+  /** Creates or edits a driver or a fellow admin. Nobody can edit their own access here. */
+  saveUser: op(
+    "admin",
+    z.object({ role: z.enum(["driver", "admin"]), id: id.nullable(), name, username, phone: text(40), vehicle: text(80), active: z.boolean(), reset: z.boolean() }),
+    async (a, c) => {
+      if (a.id === c.me.id) throw new ApiError("forbidden", 403);
+      const dup = await c.db.prepare("SELECT id FROM users WHERE username = ?").bind(a.username).first<{ id: string }>();
+      if (dup && dup.id !== a.id) throw new ApiError("username_taken", 409);
+      const temp = !a.id || a.reset ? randomCode(2, 4).toLowerCase() : null;
+      const hash = temp && (await hashPassword(temp));
+      if (!a.id) {
+        await c.db
+          .prepare(
+            `INSERT INTO users (id, role, name, username, phone, vehicle, pass_hash, must_change, active, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          )
+          .bind(crypto.randomUUID(), a.role, a.name, a.username, a.phone, a.vehicle, hash, a.active ? 1 : 0, Date.now())
+          .run();
+        return { temp };
+      }
+      const jobs = [
+        c.db
+          .prepare("UPDATE users SET name=?, username=?, phone=?, vehicle=?, active=? WHERE id=? AND role=?")
+          .bind(a.name, a.username, a.phone, a.vehicle, a.active ? 1 : 0, a.id, a.role),
+      ];
+      if (hash)
+        jobs.push(c.db.prepare("UPDATE users SET pass_hash=?, must_change=1, recovery_hash=NULL WHERE id=? AND role=?").bind(hash, a.id, a.role));
+      if (hash || !a.active)
+        jobs.push(
+          c.db.prepare("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE id = ? AND role = ?)").bind(a.id, a.role),
+        );
+      if (!a.active) jobs.push(c.db.prepare("DELETE FROM offers WHERE driver_id = ? AND status = 'offered'").bind(a.id));
+      await c.db.batch(jobs);
+      return { temp };
+    },
+  ),
+
+  driverData: op("driver", none, async (_, c) => {
+    const now = today();
+    const cutoff = `${addMonths(now.slice(0, 7), -5)}-01`;
+    const { results } = await c.db
+      .prepare(
+        `SELECT r.*, (r.driver_id IS ?1) AS mine FROM rides r
+         WHERE (r.driver_id = ?1 AND (r.date >= ?2 OR r.status = 'assigned' OR (r.status = 'completed' AND r.settled_at IS NULL))
+                AND NOT (r.status = 'cancelled' AND r.date < ?3))
+            OR (r.status = 'open' AND EXISTS (SELECT 1 FROM offers o WHERE o.ride_id = r.id AND o.driver_id = ?1 AND o.status = 'offered'))
+         ORDER BY r.date, r.time`,
+      )
+      .bind(c.me.id, cutoff, now)
+      .all<Ride & { mine: number }>();
+    // Built field by field: private notes and the client's prepaid price must never reach a driver.
+    const rides: DriverRide[] = results.map((r) => ({
+      id: r.id,
+      rev: r.rev,
+      date: r.date,
+      time: r.time,
+      passenger: r.mine ? r.passenger : null,
+      phone: r.mine ? r.phone : null,
+      pax: r.pax,
+      pickup: r.pickup,
+      pickup_note: r.pickup_note,
+      dropoff: r.dropoff,
+      notes: r.notes,
+      collect: r.collect,
+      plus_tip: r.plus_tip,
+      collect_cents: r.collect ? r.total_cents : null,
+      commission_cents: r.collect ? r.total_cents - r.driver_cents : null,
+      driver_cents: r.driver_cents,
+      status: r.status,
+      offered: !r.mine,
+      settled: r.settled_at !== null,
+    }));
+    return { today: now, rides };
+  }),
+
+  /** First driver to accept wins; `rev` stops someone accepting terms that just changed. */
+  acceptRide: op("driver", z.object({ id, rev: id }), async (a, c) => {
+    const [r] = await c.db.batch([
+      c.db
+        .prepare(
+          `UPDATE rides SET driver_id = ?1, status = 'assigned' WHERE id = ?2 AND rev = ?3 AND status = 'open'
+           AND EXISTS (SELECT 1 FROM offers WHERE ride_id = ?2 AND driver_id = ?1 AND status = 'offered')`,
+        )
+        .bind(c.me.id, a.id, a.rev),
+      c.db
+        .prepare(
+          `UPDATE offers SET status = 'accepted' WHERE ride_id = ?2 AND driver_id = ?1
+           AND EXISTS (SELECT 1 FROM rides WHERE id = ?2 AND driver_id = ?1)`,
+        )
+        .bind(c.me.id, a.id),
+    ]);
+    if (!changed(r)) throw new ApiError("taken", 409);
+    return {};
+  }),
+
+  declineRide: op("driver", z.object({ id }), async (a, c) => {
+    await c.db
+      .prepare("UPDATE offers SET status = 'declined' WHERE ride_id = ? AND driver_id = ? AND status = 'offered'")
+      .bind(a.id, c.me.id)
+      .run();
+    return {};
+  }),
+
+  completeRide: op("driver", z.object({ id }), async (a, c) => {
+    const r = await c.db
+      .prepare("UPDATE rides SET status = 'completed' WHERE id = ? AND driver_id = ? AND status = 'assigned' AND date <= ?")
+      .bind(a.id, c.me.id, today())
+      .run();
+    if (!changed(r)) throw new ApiError("too_early", 409);
+    return {};
+  }),
+};
+export type OpName = keyof typeof ops;
+
+const json = (body: unknown, status = 200, cookies: string[] = []) => {
+  const headers = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  for (const k of cookies) headers.append("set-cookie", k);
+  return new Response(JSON.stringify(body), { status, headers });
+};
+
+export async function handleRpc(request: Request, env: Env): Promise<Response> {
+  const cookies: string[] = [];
+  try {
+    // A cross-site page cannot send this header without a CORS preflight, which is never granted.
+    if (request.headers.get("x-jobs-dj") !== "1" || request.headers.get("sec-fetch-site") === "cross-site")
+      throw new ApiError("forbidden", 403);
+    const db = env.DB;
+    const raw = await request.text();
+    if (raw.length > 800_000) throw new ApiError("too_large", 413);
+    let body: { op?: string; args?: unknown };
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      throw new ApiError("invalid");
+    }
+    const key = String(body?.op);
+    if (!Object.hasOwn(ops, key)) throw new ApiError("not_found", 404);
+    const o = ops[key as OpName];
+    const me = o.role === "public" ? null : await currentUser(db, request);
+    if (o.role !== "public") {
+      if (!me) throw new ApiError("signed_out", 401);
+      if (o.role !== "any" && o.role !== me.role) throw new ApiError("forbidden", 403);
+      if (me.must_change && key !== "changePassword" && key !== "logout") throw new ApiError("must_change", 403);
+    }
+    const args = o.schema.safeParse(body.args ?? {});
+    if (!args.success) throw new ApiError("invalid");
+    const data = await o.run(args.data, { db, setupHash: env.SETUP_HASH ?? "", request, me: me as Me, setCookie: (k) => cookies.push(k) });
+    return json({ data }, 200, cookies);
+  } catch (e) {
+    if (e instanceof ApiError) return json({ error: e.code }, e.status);
+    console.error("rpc failed", e instanceof Error ? e.message : "unknown");
+    return json({ error: "server" }, 500);
+  }
+}
+
+export async function handleImage(request: Request, env: Env, imageId: string): Promise<Response> {
+  const db = env.DB;
+  const me = await currentUser(db, request);
+  if (me?.role !== "admin") return new Response("Forbidden", { status: 403 });
+  const img = await db.prepare("SELECT mime, data FROM images WHERE id = ?").bind(imageId).first<{ mime: string; data: string }>();
+  if (!img) return new Response("Not found", { status: 404 });
+  return new Response(Uint8Array.from(atob(img.data), (ch) => ch.charCodeAt(0)), {
+    headers: { "content-type": img.mime, "cache-control": "private, max-age=31536000, immutable" },
+  });
+}

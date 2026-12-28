@@ -1,0 +1,13 @@
+{
+  "name": "DJ’s JOBS",
+  "short_name": "DJ’s JOBS",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#f4f5f7",
+  "icons": [
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/icon.jpg", "sizes": "512x512", "type": "image/jpeg" }
+  ]
+}

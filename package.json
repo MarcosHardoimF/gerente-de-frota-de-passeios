@@ -1,0 +1,27 @@
+{
+  "name": "jobs-of-dj",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc",
+    "build": "tsc && vite build",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@material-symbols/svg-400": "0.45",
+    "@tanstack/react-query": "5",
+    "react": "19",
+    "react-dom": "19",
+    "zod": "4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4",
+    "@types/react": "19",
+    "@types/react-dom": "19",
+    "@vitejs/plugin-react": "5",
+    "typescript": "5",
+    "vite": "7",
+    "vite-plugin-svgr": "^5.2.0",
+    "wrangler": "4"
+  }
+}

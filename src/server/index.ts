@@ -1,0 +1,24 @@
+import type { Fetcher } from "@cloudflare/workers-types";
+import { handleImage, handleRpc, type Env } from "./api";
+
+/** Only / and /api/* reach this Worker; Cloudflare serves everything else from dist/ (see wrangler.jsonc). */
+export default {
+  async fetch(request: Request, env: Env & { ASSETS: Fetcher }): Promise<Response> {
+    const url = new URL(request.url);
+    const { pathname } = url;
+    if (url.protocol === "http:" && url.hostname !== "localhost") {
+      url.protocol = "https:";
+      return Response.redirect(url.href, 301);
+    }
+    if (pathname === "/") return (await env.ASSETS.fetch(request.url, { headers: [...request.headers] })) as unknown as Response;
+    const img = pathname.match(/^\/api\/img\/([\w-]{1,80})$/);
+    let res: Response;
+    if (pathname === "/api/rpc" && request.method === "POST") res = await handleRpc(request, env);
+    else if (img && request.method === "GET") res = await handleImage(request, env, img[1]);
+    else res = new Response("Not found", { status: 404 });
+    res.headers.set("x-content-type-options", "nosniff");
+    res.headers.set("strict-transport-security", "max-age=63072000; includeSubDomains");
+    res.headers.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
+    return res;
+  },
+};
