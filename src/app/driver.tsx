@@ -40,7 +40,7 @@ export function DriverApp({ me }: { me: Me }) {
             {t("offline")}
           </div>
         )}
-        {tab === "rides" && <Alerts prompt />}
+        {tab === "rides" && <Alerts ask={me.id} card />}
         {tab === "account" ? (
           <>
             <header className="title">

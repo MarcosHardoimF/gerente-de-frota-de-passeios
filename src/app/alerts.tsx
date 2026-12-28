@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useT } from "./i18n";
-import { Btn, Icon, rpc, RpcError, useToast } from "./ui";
+import { Btn, Icon, rpc, RpcError, Sheet, useToast } from "./ui";
 
 const supported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const standalone = () => window.matchMedia("(display-mode: standalone)").matches;
@@ -18,13 +18,26 @@ const save = (s: PushSubscription, lang: string, first: boolean) => {
   return rpc("alertsOn", { endpoint: s.endpoint, p256dh: j.keys?.p256dh, auth: j.keys?.auth, lang, first });
 };
 
-/** `prompt` shows only while alerts are off, for the top of a screen; otherwise it is the settings card. */
-export function Alerts({ prompt = false }: { prompt?: boolean }) {
+const askedKey = (user: string) => `jd-alerts-asked-${user}`;
+function wasAsked(user: string) {
+  try {
+    return localStorage.getItem(askedKey(user)) !== null;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Without `ask` it is the settings card. With `ask` (the user's id) it opens by itself the first time this person uses
+ * this device; `card` also keeps a card on the screen while alerts are off.
+ */
+export function Alerts({ ask, card = !ask }: { ask?: string; card?: boolean }) {
   const { t, err, lang } = useT();
   const toast = useToast();
   const key = useQuery({ queryKey: ["alertsKey"], queryFn: () => rpc<{ key: string | null }>("alertsKey"), staleTime: Infinity }).data?.key;
   const [on, setOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(() => !!ask && !wasAsked(ask));
 
   // Opening the app re-registers this device, so alerts follow the person who is signed in and their language.
   useEffect(() => {
@@ -45,7 +58,7 @@ export function Alerts({ prompt = false }: { prompt?: boolean }) {
     };
   }, [key, lang]);
 
-  if (!key || on === null || (prompt && on)) return null;
+  if (!key || on === null || (ask && on)) return null;
 
   const turnOn = async () => {
     setBusy(true);
@@ -88,6 +101,37 @@ export function Alerts({ prompt = false }: { prompt?: boolean }) {
   const needsInstall = isIos() && !standalone();
   const blocked = supported() && Notification.permission === "denied";
   const can = supported() && !blocked && !needsInstall;
+  if (ask && asking && (can || needsInstall)) {
+    const close = () => {
+      try {
+        localStorage.setItem(askedKey(ask), "1");
+      } catch {
+        // It will ask again next time.
+      }
+      setAsking(false);
+    };
+    return (
+      <Sheet title={t("alerts_ask")} onClose={close}>
+        <p>{t(needsInstall ? "alerts_install" : "alerts_ask_body")}</p>
+        {can && (
+          <Btn
+            className="wide"
+            disabled={busy}
+            onClick={async () => {
+              await turnOn();
+              close();
+            }}
+          >
+            {t("alerts_turn_on")}
+          </Btn>
+        )}
+        <Btn kind={can ? "text" : "main"} className="wide" disabled={busy} onClick={close}>
+          {t(can ? "not_now" : "got_it")}
+        </Btn>
+      </Sheet>
+    );
+  }
+  if (!card) return null;
   return (
     <section className="card">
       <h2 className="with-icon">
