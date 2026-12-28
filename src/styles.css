@@ -345,3 +345,5 @@ body:has(.sheet[open]) { overflow: hidden; }
   .topbar { justify-content: flex-end; }
   .topbar-brand { display: none; }
 }
+
+.sheet-head > h2:focus { outline: none; }

@@ -4,6 +4,7 @@ import { AuthScreen, FirstPassword, RecoveryScreen } from "./auth";
 import { AdminApp } from "./admin";
 import { DriverApp } from "./driver";
 import { LangCtx, useT, type Lang } from "./i18n";
+import { useAutoUpdate } from "./update";
 import { Btn, rpc, ToastHost } from "./ui";
 import type { Me } from "../shared";
 
@@ -42,6 +43,8 @@ export function App() {
 function Gate() {
   const { t } = useT();
   const [recovery, setRecovery] = useState<string | null>(null);
+  // The recovery code is shown only once, so nothing may reload that screen.
+  useAutoUpdate(recovery !== null);
   const q = useQuery({
     queryKey: ["me"],
     queryFn: () => rpc<{ me: Me | null; ready: boolean }>("me"),

@@ -131,9 +131,14 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   const ref = useRef<HTMLDialogElement>(null);
   const { t } = useT();
   const hid = useId();
+  const head = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const d = ref.current;
-    if (d && !d.open) d.showModal();
+    if (d && !d.open) {
+      d.showModal();
+      // Otherwise the browser puts focus, and its ring, on the close button.
+      head.current?.focus({ preventScroll: true });
+    }
     return () => d?.close();
   }, []);
   return (
@@ -147,7 +152,9 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
       }}
     >
       <header className="sheet-head">
-        <h2 id={hid}>{title}</h2>
+        <h2 id={hid} ref={head} tabIndex={-1}>
+          {title}
+        </h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label={t("close")}>
           <Icon.Close />
         </button>
