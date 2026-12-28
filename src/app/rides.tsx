@@ -236,6 +236,7 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
                         <span className="grow">
                           <strong>{x.name}</strong>
                           <small>{o ? t(`o_${o.status}` as Key) : x.vehicle}</small>
+                          {!x.alerts && <small>{t("no_alerts")}</small>}
                         </span>
                       </label>
                       {sent && (

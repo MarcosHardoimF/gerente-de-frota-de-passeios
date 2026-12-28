@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { Alerts } from "./alerts";
 import { nowMonth, TabBar } from "./admin";
 import { TopBar } from "./auth";
 import { useT } from "./i18n";
@@ -39,6 +40,7 @@ export function DriverApp({ me }: { me: Me }) {
             {t("offline")}
           </div>
         )}
+        {tab === "rides" && <Alerts prompt />}
         {tab === "account" ? (
           <>
             <header className="title">

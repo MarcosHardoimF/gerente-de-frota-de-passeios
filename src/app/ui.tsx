@@ -13,6 +13,7 @@ import Directions from "@material-symbols/svg-400/outlined/directions.svg?react"
 import Car from "@material-symbols/svg-400/outlined/directions_car.svg?react";
 import Moon from "@material-symbols/svg-400/outlined/dark_mode.svg?react";
 import Edit from "@material-symbols/svg-400/outlined/edit.svg?react";
+import Bell from "@material-symbols/svg-400/outlined/notifications.svg?react";
 import Group from "@material-symbols/svg-400/outlined/group.svg?react";
 import Home from "@material-symbols/svg-400/outlined/home.svg?react";
 import Sms from "@material-symbols/svg-400/outlined/sms.svg?react";
@@ -26,7 +27,7 @@ import { useT, type Key } from "./i18n";
 import type { OpName } from "../server/api";
 import { addMonths } from "../shared";
 
-export const Icon = { Account, Add, Call, Chat, Check, Left, Right, Close, Copy, Directions, Car, Edit, Group, Home, Taxi, Menu, Payments, Photo, Route, Sms, Sun, Moon };
+export const Icon = { Account, Add, Bell, Call, Chat, Check, Left, Right, Close, Copy, Directions, Car, Edit, Group, Home, Taxi, Menu, Payments, Photo, Route, Sms, Sun, Moon };
 
 export class RpcError extends Error {}
 export async function rpc<T = unknown>(op: OpName, args: unknown = {}): Promise<T> {

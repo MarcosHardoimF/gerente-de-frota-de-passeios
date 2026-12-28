@@ -18,6 +18,8 @@ export type Driver = {
   phone: string;
   vehicle: string;
   active: number;
+  /** 1 when at least one of their devices receives alerts. */
+  alerts: number;
 };
 export type Vehicle = {
   id: string;
@@ -189,7 +191,7 @@ export function sum(list: { kind: Kind; amount: number }[]): Totals {
   return t;
 }
 
-const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 export function time12(time: string): string {
   const [h, m] = time.split(":").map(Number);
   return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;

@@ -137,6 +137,7 @@ img { display: block; max-width: 100%; }
 
 /* Surfaces */
 .card { background: var(--surface); border-radius: 18px; padding: 16px; box-shadow: var(--shadow); display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.with-icon { display: flex; align-items: center; gap: 8px; }
 .card-head, .title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .card-head > h2, .title > h1 { min-width: 0; }
 .card-head > h2::first-letter { text-transform: uppercase; }

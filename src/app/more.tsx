@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Alerts } from "./alerts";
 import { PasswordForm } from "./auth";
 import { useT } from "./i18n";
 import { Btn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, MessageLinks } from "./ui";
@@ -10,6 +11,7 @@ export function AccountCard({ me }: { me: Me }) {
   const [pw, setPw] = useState(false);
   return (
     <>
+      <Alerts />
       <section className="card">
         <h2>{t("install")}</h2>
         <p className="muted">{t("install_steps")}</p>

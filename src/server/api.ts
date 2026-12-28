@@ -14,12 +14,15 @@ import {
   tooManyAttempts,
   verifyPassword,
 } from "./auth";
+import { isPushService, notify, publicKey, type Alert, type To } from "./push";
 import { addMonths, CATEGORIES, type DriverRide, type Me, type Ride } from "../shared";
 
 export type Env = {
   DB: D1Database;
   /** SHA-256 of the one-time activation code. It only works while no admin exists. */
   SETUP_HASH?: string;
+  /** Private key for push notifications (JWK). Without it, alerts are simply not offered. */
+  VAPID_KEY?: string;
 };
 
 class ApiError extends Error {
@@ -30,7 +33,14 @@ class ApiError extends Error {
     super(code);
   }
 }
-type Ctx = { db: D1Database; setupHash: string; request: Request; me: Me; setCookie: (c: string) => void };
+type Ctx = { db: D1Database; setupHash: string; request: Request; me: Me; setCookie: (c: string) => void; vapid?: string; later: (p: Promise<unknown>) => void };
+type AlertRow = Pick<Ride, "id" | "date" | "time" | "pickup" | "dropoff" | "driver_cents" | "driver_id" | "status">;
+
+const rideRow = (c: Ctx, id: string) =>
+  c.db.prepare("SELECT id, date, time, pickup, dropoff, driver_cents, driver_id, status FROM rides WHERE id = ?").bind(id).first<AlertRow>();
+/** Alerts go out after the answer, so the screen never waits for them. */
+const alert = (c: Ctx, to: To, kind: Alert, ride?: AlertRow | null) =>
+  c.later(notify({ db: c.db, vapid: c.vapid, origin: new URL(c.request.url).origin }, to, kind, ride ?? undefined, c.me.name));
 
 const id = z.string().min(1).max(80);
 const text = (max: number) => z.string().trim().max(max);
@@ -193,7 +203,11 @@ const ops = {
   }),
 
   logout: op("any", none, async (_, c) => {
-    await c.db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await tokenHash(c.request)).run();
+    const h = await tokenHash(c.request);
+    await c.db.batch([
+      c.db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(h),
+      c.db.prepare("DELETE FROM push_subs WHERE session = ?").bind(h),
+    ]);
     c.setCookie(clearCookie);
     return {};
   }),
@@ -214,7 +228,13 @@ const ops = {
         .bind(await hashPassword(a.password), recovery && (await sha256(cleanCode(recovery))), c.me.id),
       c.db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(c.me.id),
     ]);
-    c.setCookie(await createSession(c.db, c.me.id));
+    const cookie = await createSession(c.db, c.me.id);
+    // This device stays signed in, so it keeps its alerts.
+    await c.db
+      .prepare("UPDATE push_subs SET session = ? WHERE session = ?")
+      .bind(await sha256(cookie.split(/[=;]/)[1]), await tokenHash(c.request))
+      .run();
+    c.setCookie(cookie);
     return { recovery };
   }),
 
@@ -225,12 +245,13 @@ const ops = {
     const to = `${a.month}-31`;
     const now = today();
     const pending = `((date BETWEEN ?1 AND ?2) OR (status IN ('open','assigned')) OR (status = 'completed' AND settled_at IS NULL))`;
+    const hasAlerts = "EXISTS (SELECT 1 FROM push_subs p JOIN sessions s ON s.token_hash = p.session WHERE s.user_id = users.id AND s.expires_at > ?)";
     const [vehicles, drivers, tx, rides, offers, admins] = await c.db.batch([
       c.db.prepare(
         `SELECT id, business, name, year, plate, payment_cents, insurance_cents, due_day, active, image_id
          FROM vehicles ORDER BY active DESC, name`,
       ),
-      c.db.prepare("SELECT id, name, username, phone, vehicle, active FROM users WHERE role = 'driver' ORDER BY active DESC, name"),
+      c.db.prepare(`SELECT id, name, username, phone, vehicle, active, ${hasAlerts} AS alerts FROM users WHERE role = 'driver' ORDER BY active DESC, name`).bind(Date.now()),
       c.db
         .prepare(
           `SELECT id, business, vehicle_id, kind, category, amount_cents, date, note, auto FROM tx
@@ -241,7 +262,7 @@ const ops = {
       c.db
         .prepare(`SELECT ride_id, driver_id, status, sent_at FROM offers WHERE ride_id IN (SELECT id FROM rides WHERE ${pending})`)
         .bind(from, to),
-      c.db.prepare("SELECT id, name, username, phone, vehicle, active FROM users WHERE role = 'admin' ORDER BY created_at"),
+      c.db.prepare(`SELECT id, name, username, phone, vehicle, active, ${hasAlerts} AS alerts FROM users WHERE role = 'admin' ORDER BY created_at`).bind(Date.now()),
     ]);
     return {
       admins: admins.results,
@@ -348,6 +369,7 @@ const ops = {
       a.collect ? 1 : 0, a.collect && a.plus_tip ? 1 : 0, a.total_cents, a.driver_cents, crypto.randomUUID(),
     ];
     if (a.id) {
+      const before = await c.db.prepare("SELECT * FROM rides WHERE id = ?").bind(a.id).first<Ride>();
       const r = await c.db
         .prepare(
           `UPDATE rides SET date=?, time=?, passenger=?, phone=?, pax=?, pickup=?, pickup_note=?, dropoff=?, notes=?,
@@ -356,6 +378,9 @@ const ops = {
         .bind(...vals, a.id)
         .run();
       if (!changed(r)) throw new ApiError("not_found", 404);
+      const seen = ["date", "time", "passenger", "phone", "pax", "pickup", "pickup_note", "dropoff", "notes", "total_cents", "driver_cents"] as const;
+      if (before?.status === "assigned" && before.driver_id && (seen.some((k) => before[k] !== a[k]) || !!before.collect !== a.collect))
+        alert(c, { users: [before.driver_id] }, "changed", await rideRow(c, a.id));
       return { id: a.id };
     }
     const rid = crypto.randomUUID();
@@ -383,6 +408,14 @@ const ops = {
           .bind(now, a.id, d),
       ),
     );
+    const ride = await rideRow(c, a.id);
+    if (ride?.status === "open") {
+      const { results } = await c.db
+        .prepare("SELECT driver_id FROM offers WHERE ride_id = ? AND status = 'offered' AND sent_at = ?")
+        .bind(a.id, now)
+        .all<{ driver_id: string }>();
+      alert(c, { users: results.map((x) => x.driver_id) }, "offered", ride);
+    }
     return {};
   }),
 
@@ -408,16 +441,20 @@ const ops = {
       )
       .bind(a.id, a.driver_id, Date.now())
       .run();
+    alert(c, { users: [a.driver_id] }, "assigned", await rideRow(c, a.id));
     return {};
   }),
 
   setRideStatus: op("admin", z.object({ id, status: z.enum(["open", "completed", "cancelled", "assigned"]) }), async (a, c) => {
+    const before = await rideRow(c, a.id);
+    const driver = before?.status === "assigned" && before.driver_id;
     if (a.status === "open") {
       // Reopen: the ride goes back to having no driver and no pending offers.
       await c.db.batch([
         c.db.prepare("UPDATE rides SET status = 'open', driver_id = NULL, settled_at = NULL WHERE id = ?").bind(a.id),
         c.db.prepare("DELETE FROM offers WHERE ride_id = ?").bind(a.id),
       ]);
+      if (driver) alert(c, { users: [driver] }, "removed", before);
       return {};
     }
     const allowed = { completed: "'assigned'", assigned: "'completed'", cancelled: "'open','assigned'" }[a.status];
@@ -426,6 +463,7 @@ const ops = {
       .bind(a.status, a.id)
       .run();
     if (!changed(r)) throw new ApiError("taken", 409);
+    if (driver && a.status === "cancelled") alert(c, { users: [driver] }, "cancelled", before);
     return {};
   }),
 
@@ -530,14 +568,16 @@ const ops = {
         .bind(c.me.id, a.id),
     ]);
     if (!changed(r)) throw new ApiError("taken", 409);
+    alert(c, { admins: true }, "accepted", await rideRow(c, a.id));
     return {};
   }),
 
   declineRide: op("driver", z.object({ id }), async (a, c) => {
-    await c.db
+    const r = await c.db
       .prepare("UPDATE offers SET status = 'declined' WHERE ride_id = ? AND driver_id = ? AND status = 'offered'")
       .bind(a.id, c.me.id)
       .run();
+    if (changed(r)) alert(c, { admins: true }, "declined", await rideRow(c, a.id));
     return {};
   }),
 
@@ -547,6 +587,41 @@ const ops = {
       .bind(a.id, c.me.id, today())
       .run();
     if (!changed(r)) throw new ApiError("too_early", 409);
+    alert(c, { admins: true }, "completed", await rideRow(c, a.id));
+    return {};
+  }),
+
+  alertsKey: op("any", none, async (_, c) => ({ key: publicKey(c.vapid) })),
+
+  alertsOn: op(
+    "any",
+    z.object({
+      endpoint: z.string().max(1000).refine(isPushService),
+      p256dh: z.string().regex(/^B[\w-]{86}$/),
+      auth: z.string().regex(/^[\w-]{22}$/),
+      lang: z.enum(["en", "pt"]),
+      first: z.boolean(),
+    }),
+    async (a, c) => {
+      const session = (await tokenHash(c.request))!;
+      await c.db.batch([
+        c.db.prepare("DELETE FROM push_subs WHERE session NOT IN (SELECT token_hash FROM sessions)"),
+        // One device per sign-in.
+        c.db.prepare("DELETE FROM push_subs WHERE session = ? AND endpoint != ?").bind(session, a.endpoint),
+        c.db
+          .prepare(
+            `INSERT INTO push_subs (endpoint, session, p256dh, auth, lang) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (endpoint) DO UPDATE SET session = excluded.session, p256dh = excluded.p256dh, auth = excluded.auth, lang = excluded.lang`,
+          )
+          .bind(a.endpoint, session, a.p256dh, a.auth, a.lang),
+      ]);
+      if (a.first) alert(c, { session }, "on");
+      return {};
+    },
+  ),
+
+  alertsOff: op("any", z.object({ endpoint: z.string().max(1000) }), async (a, c) => {
+    await c.db.prepare("DELETE FROM push_subs WHERE endpoint = ? AND session = ?").bind(a.endpoint, await tokenHash(c.request)).run();
     return {};
   }),
 };
@@ -558,7 +633,7 @@ const json = (body: unknown, status = 200, cookies: string[] = []) => {
   return new Response(JSON.stringify(body), { status, headers });
 };
 
-export async function handleRpc(request: Request, env: Env): Promise<Response> {
+export async function handleRpc(request: Request, env: Env, later: (p: Promise<unknown>) => void): Promise<Response> {
   const cookies: string[] = [];
   try {
     // A cross-site page cannot send this header without a CORS preflight, which is never granted.
@@ -584,7 +659,7 @@ export async function handleRpc(request: Request, env: Env): Promise<Response> {
     }
     const args = o.schema.safeParse(body.args ?? {});
     if (!args.success) throw new ApiError("invalid");
-    const data = await o.run(args.data, { db, setupHash: env.SETUP_HASH ?? "", request, me: me as Me, setCookie: (k) => cookies.push(k) });
+    const data = await o.run(args.data, { db, setupHash: env.SETUP_HASH ?? "", request, me: me as Me, setCookie: (k) => cookies.push(k), vapid: env.VAPID_KEY, later });
     return json({ data }, 200, cookies);
   } catch (e) {
     if (e instanceof ApiError) return json({ error: e.code }, e.status);
