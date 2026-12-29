@@ -5,6 +5,7 @@ import { TopBar } from "./auth";
 import { Dashboard } from "./dashboard";
 import { Garage } from "./garage";
 import { Rides } from "./rides";
+import { LogoLine } from "./logo";
 import { More } from "./more";
 import { useT, type Key } from "./i18n";
 import { Btn, Icon, rpc } from "./ui";
@@ -19,13 +20,19 @@ const TABS: { id: Tab; icon: keyof typeof Icon }[] = [
   { id: "more", icon: "Menu" },
 ];
 
-export function TabBar<T extends string>({ tabs, tab, setTab, badge }: { tabs: { id: T; icon: keyof typeof Icon }[]; tab: T; setTab: (t: T) => void; badge?: Partial<Record<T, number>> }) {
+export function TabBar<T extends string>({ tabs, tab, setTab, badge, driver }: { driver?: boolean; tabs: { id: T; icon: keyof typeof Icon }[]; tab: T; setTab: (t: T) => void; badge?: Partial<Record<T, number>> }) {
   const { t } = useT();
   return (
     <nav className="tabs">
       <div className="brand">
-        <img src="/icon.jpg" alt="" width={36} height={36} />
-        DJ’s JOBS
+        {driver ? (
+          <LogoLine className="logo-line" />
+        ) : (
+          <>
+            <img src="/icon.jpg" alt="" width={36} height={36} />
+            DJ’s JOBS
+          </>
+        )}
       </div>
       {tabs.map((x) => {
         const I = Icon[x.icon];

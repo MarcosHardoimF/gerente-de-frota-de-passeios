@@ -21,6 +21,7 @@ export function DriverApp({ me }: { me: Me }) {
   return (
     <div className="shell">
       <TabBar<Tab>
+        driver
         tabs={[
           { id: "rides", icon: "Route" },
           { id: "earnings", icon: "Payments" },
@@ -34,7 +35,7 @@ export function DriverApp({ me }: { me: Me }) {
         badge={{ rides: offers.length }}
       />
       <main className="page">
-        <TopBar />
+        <TopBar driver />
         {q.isError && (
           <div className="alert" role="alert">
             {t("offline")}

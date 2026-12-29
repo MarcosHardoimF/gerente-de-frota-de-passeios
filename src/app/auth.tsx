@@ -1,16 +1,23 @@
 import { useState } from "react";
 import { useT } from "./i18n";
+import { Logo, LogoLine } from "./logo";
 import { Prefs } from "./theme";
 import { Btn, CopyBtn, Field, Form, useAct } from "./ui";
 import type { Me } from "../shared";
 
 /** Sits at the top of every signed-in screen. */
-export function TopBar() {
+export function TopBar({ driver = false }: { driver?: boolean }) {
   return (
     <div className="topbar">
       <span className="topbar-brand">
-        <img src="/icon.jpg" alt="" width={36} height={36} />
-        DJ’s JOBS
+        {driver ? (
+          <LogoLine className="logo-line" />
+        ) : (
+          <>
+            <img src="/icon.jpg" alt="" width={36} height={36} />
+            DJ’s JOBS
+          </>
+        )}
       </span>
       <Prefs />
     </div>
@@ -41,8 +48,9 @@ export function AuthScreen({ ready, onRecovery }: { ready: boolean; onRecovery: 
 
   return (
     <main className="auth">
-      <img src="/icon.jpg" alt="" width={112} height={112} className="auth-photo" />
-      <h1>DJ’s JOBS</h1>
+      <h1>
+        <Logo className="auth-logo" />
+      </h1>
       {view !== "login" && (
         <div className="auth-intro">
           <h2>{t(view === "setup" ? "setup_title" : "recover_title")}</h2>
@@ -126,7 +134,7 @@ export function FirstPassword({ me, onRecovery }: { me: Me; onRecovery: (code: s
   const { act } = useAct();
   return (
     <main className="auth">
-      <img src="/icon.jpg" alt="" width={112} height={112} className="auth-photo" />
+      <Logo className="auth-logo" />
       <h1>{t("first_password")}</h1>
       <p>
         {me.name}. {t("first_password_hint")}
