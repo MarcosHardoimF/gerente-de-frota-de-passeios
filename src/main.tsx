@@ -13,7 +13,7 @@ class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
     if (!this.state.failed) return this.props.children;
     return (
       <main className="auth">
-        <h1>DJ’s JOBS</h1>
+        <h1>DJ’s CARS</h1>
         <p>Something went wrong. / Algo deu errado.</p>
         <a className="btn btn-main" href="/">
           OK

@@ -14,7 +14,7 @@ export function TopBar({ driver = false }: { driver?: boolean }) {
           <LogoLine className="logo-line" />
         ) : (
           <>
-            <img src="/icon.jpg" alt="" width={36} height={36} />
+            <img src="/photo.jpg" alt="" width={36} height={36} />
             DJ’s JOBS
           </>
         )}

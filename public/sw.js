@@ -10,11 +10,11 @@ self.addEventListener("push", (e) => {
     // iPhone requires every push to show something.
   }
   e.waitUntil(
-    self.registration.showNotification(m.title || "DJ’s JOBS", {
+    self.registration.showNotification(m.title || "DJ’s CARS", {
       body: m.body || "",
       tag: m.tag || "general",
       renotify: true,
-      icon: "/icon.jpg",
+      icon: "/app-512.png",
     }),
   );
 });

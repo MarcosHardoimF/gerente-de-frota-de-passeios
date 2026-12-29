@@ -105,7 +105,7 @@ function UserSheet({ role, v, onClose }: { role: Role; v: Driver | null; onClose
   };
   if (temp) {
     const user = f.username.trim().toLowerCase();
-    const msg = `DJ’s JOBS\n${window.location.origin}\n\nUsername: ${user}\nTemporary password: ${temp}`;
+    const msg = `DJ’s CARS\n${window.location.origin}\n\nUsername: ${user}\nTemporary password: ${temp}`;
     return (
       <Sheet title={t("temp_title")} onClose={onClose}>
         <dl className="access">
