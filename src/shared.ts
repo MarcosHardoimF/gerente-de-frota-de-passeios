@@ -233,3 +233,34 @@ export const hasAccess = (username: string) => !/^driver-[0-9a-f]{12}$/.test(use
 
 /** An earlier ride, offered as a starting point for a new one. */
 export type PastRide = Ride & { times: number };
+
+/** An event found in the owner's Google calendar. */
+export type CalendarEvent = { id: string; title: string; text: string; place: string; date: string; time: string };
+
+/**
+ * Best guess at the ride inside a calendar event. It reads labels such as "From", "Pick up" or "To", on the same line
+ * or the line above; anything unsure stays empty, and the form shows the original text next to it.
+ */
+export function readEvent(e: CalendarEvent): { passenger: string; phone: string; pickup: string; dropoff: string } {
+  const lines = e.text.split("\n").map((l) => l.trim());
+  const after = (label: string) => {
+    const re = new RegExp(`^(?:${label})\\s*(?:[:\\-–]\\s*(.*)|$)`, "i");
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(re);
+      if (!m) continue;
+      const v = m[1] || lines.slice(i + 1).find(Boolean) || "";
+      return v.slice(0, 300);
+    }
+    return "";
+  };
+  const phone = `${e.title}\n${e.text}`.match(/\+?\d[\d\s().-]{8,17}\d/g)?.find((p) => {
+    const n = p.replace(/\D/g, "").length;
+    return n >= 10 && n <= 15 && !p.includes("\n");
+  });
+  return {
+    passenger: (phone ? e.title.replace(phone, "") : e.title).replace(/[\s,;:–-]+$/, "").trim().slice(0, 80),
+    phone: phone?.trim() ?? "",
+    pickup: after("from|pick\\s*-?\\s*up|pu|de|origem|saída") || e.place,
+    dropoff: after("to|drop\\s*-?\\s*off|do|para|destino"),
+  };
+}

@@ -1,8 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Alerts } from "./alerts";
 import { PasswordForm } from "./auth";
 import { useT } from "./i18n";
-import { Btn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, MessageLinks } from "./ui";
+import { Btn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, MessageLinks, rpc } from "./ui";
 import { hasAccess, type AdminData, type Driver, type Me } from "../shared";
 
 export function AccountCard({ me }: { me: Me }) {
@@ -85,9 +86,45 @@ export function More({ d, me }: { d: AdminData; me: Me }) {
       </header>
       <People role="driver" list={d.drivers} me={me} onEdit={(v) => setEdit({ role: "driver", v })} />
       <People role="admin" list={d.admins} me={me} onEdit={(v) => setEdit({ role: "admin", v })} />
+      <CalendarCard />
       <AccountCard me={me} />
       {edit && <UserSheet role={edit.role} v={edit.v} onClose={() => setEdit(null)} />}
     </>
+  );
+}
+
+function CalendarCard() {
+  const { t } = useT();
+  const { act, busy } = useAct();
+  const [id, setId] = useState("");
+  const q = useQuery({ queryKey: ["calendar"], queryFn: () => rpc<{ robot: string | null; calendar: string | null }>("calendar") }).data;
+  if (!q) return null;
+  return (
+    <section className="card">
+      <h2>{t("calendar")}</h2>
+      <p className="muted">{t("cal_intro")}</p>
+      {!q.robot ? (
+        <p>{t("cal_setup")}</p>
+      ) : q.calendar ? (
+        <>
+          <p>
+            {t("cal_on")} <strong className="break">{q.calendar}</strong>
+          </p>
+          <Btn kind="soft" disabled={busy} onClick={() => act("setCalendar", { calendar: "" })}>
+            {t("cal_off")}
+          </Btn>
+        </>
+      ) : (
+        <>
+          <p>{t("cal_robot")}</p>
+          <strong className="break">{q.robot}</strong>
+          <CopyBtn text={q.robot} label="cal_copy" />
+          <Form busy={busy} label={t("cal_connect")} onSubmit={() => act("setCalendar", { calendar: id }, t("cal_ok"))}>
+            <Field label={t("cal_id")} hint={t("cal_id_hint")} type="email" value={id} onChange={setId} required maxLength={200} autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} />
+          </Form>
+        </>
+      )}
+    </section>
   );
 }
 

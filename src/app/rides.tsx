@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { dueAmount } from "./dashboard";
 import { useT, type Key } from "./i18n";
 import { Area, Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, Seg, Sheet, telLink, Toggle, useAct, MessageLinks, rpc, useToast } from "./ui";
-import { dispatchText, money, parseMoney, type AdminData, type PastRide, type Ride } from "../shared";
+import { dispatchText, money, parseMoney, readEvent, type AdminData, type CalendarEvent, type PastRide, type Ride } from "../shared";
 
 const show = (c: number) => (c / 100).toFixed(c % 100 ? 2 : 0);
 
@@ -298,12 +298,12 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
   );
 }
 
-/** Earlier rides of clients whose name or phone matches what is being typed. */
-function PastRides({ q, onPick }: { q: string; onPick: (r: Ride) => void }) {
-  const { t, day } = useT();
+/** Earlier rides and calendar events of clients whose name or phone matches what is being typed. */
+function PastRides({ q, onPick, onEvent }: { q: string; onPick: (r: Ride) => void; onEvent: (e: CalendarEvent) => void }) {
+  const { t, err, day, time } = useT();
   const [term, setTerm] = useState("");
   useEffect(() => {
-    const id = setTimeout(() => setTerm(q.trim()), 250);
+    const id = setTimeout(() => setTerm(q.trim()), 350);
     return () => clearTimeout(id);
   }, [q]);
   const { data } = useQuery({
@@ -312,9 +312,19 @@ function PastRides({ q, onPick }: { q: string; onPick: (r: Ride) => void }) {
     enabled: term.length >= 2,
     placeholderData: (old) => old,
   });
-  if (q.trim().length < 2 || !data?.length) return null;
+  const linked = !!useQuery({ queryKey: ["calendar"], queryFn: () => rpc<{ robot: string | null; calendar: string | null }>("calendar"), staleTime: 60_000 }).data?.calendar;
+  const cal = useQuery({
+    queryKey: ["cal", term],
+    queryFn: () => rpc<CalendarEvent[]>("searchCalendar", { q: term }),
+    enabled: linked && term.length >= 3,
+    staleTime: 60_000,
+    retry: false,
+  });
+  if (q.trim().length < 2) return null;
+  const note = !linked || term.length < 3 ? null : cal.isError ? err(cal.error.message) : cal.isPending ? t("cal_searching") : cal.data.length ? null : t("cal_none");
   return (
-    <ul className="past" aria-label={t("past_rides")}>
+    <>
+    {!!data?.length && <ul className="past" aria-label={t("past_rides")}>
       {data.map((r) => (
         <li key={r.id}>
           <button type="button" onClick={() => onPick(r)}>
@@ -326,7 +336,20 @@ function PastRides({ q, onPick }: { q: string; onPick: (r: Ride) => void }) {
           </button>
         </li>
       ))}
-    </ul>
+    </ul>}
+    {!!cal.data?.length && <ul className="past" aria-label={t("calendar")}>
+      {cal.data.map((e) => (
+        <li key={e.id}>
+          <button type="button" onClick={() => onEvent(e)}>
+            <strong>{e.title}</strong>
+            {(e.place || e.text) && <span className="clip">{e.place || e.text}</span>}
+            <small>{[t("calendar"), e.date && day(e.date), e.time && time(e.time)].filter(Boolean).join(" · ")}</small>
+          </button>
+        </li>
+      ))}
+    </ul>}
+    {note && <p className="muted small">{note}</p>}
+    </>
   );
 }
 
@@ -353,8 +376,17 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
   });
   const set = (k: keyof typeof f) => (v: string) => setF((o) => ({ ...o, [k]: v }));
   const [picked, setPicked] = useState<string | null>(null);
+  const [event, setEvent] = useState<CalendarEvent | null>(null);
+  const copyEvent = (e: CalendarEvent) => {
+    const x = readEvent(e);
+    setPicked(x.passenger);
+    setEvent(e);
+    setF((o) => ({ ...o, ...x }));
+    toast(t("cal_picked"));
+  };
   /** Everything from the earlier ride except the day and time. */
   const copy = (p: Ride) => {
+    setEvent(null);
     setPicked(p.passenger);
     setCollect(!!p.collect);
     setTip(p.collect ? !!p.plus_tip : true);
@@ -401,7 +433,13 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
         }}
       >
         <Field label={t("passenger")} hint={r ? undefined : t("client_hint")} value={f.passenger} onChange={set("passenger")} required maxLength={80} autoComplete="off" />
-        {!r && f.passenger !== picked && <PastRides q={f.passenger} onPick={copy} />}
+        {!r && f.passenger !== picked && <PastRides q={f.passenger} onPick={copy} onEvent={copyEvent} />}
+        {event && (
+          <div className="original">
+            <strong>{t("cal_original")}</strong>
+            <p>{[event.title, event.place, event.text].filter(Boolean).join("\n")}</p>
+          </div>
+        )}
         <div className="pair">
           <Field label={t("date")} type="date" value={f.date} onChange={set("date")} required />
           <Field label={t("time")} type="time" value={f.time} onChange={set("time")} required />
