@@ -10,7 +10,7 @@ Management app for Turo cars, private rides with partner drivers, and Uber drivi
 
 - Dashboard with money in and out per business, month by month
 - Cars with monthly payment and insurance posted automatically on the due day
-- Rides offered to one or several drivers; the first to accept gets it
+- Rides sent to drivers by text message or WhatsApp, ready written; typing a returning client's name copies the last ride
 - Push notifications: drivers are told about new, changed and cancelled rides; admins about answers
 - Separate admin and driver access, temporary passwords, recovery codes
 - English and Portuguese, light and dark, installable on the phone's home screen

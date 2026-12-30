@@ -38,6 +38,8 @@ export async function rpc<T = unknown>(op: OpName, args: unknown = {}): Promise<
       headers: { "content-type": "application/json", "x-jobs-dj": "1" },
       body: JSON.stringify({ op, args }),
       signal: AbortSignal.timeout(25_000),
+      // Sent as the phone switches to Messages or WhatsApp.
+      keepalive: op === "offerRide",
     });
   } catch {
     throw new RpcError("network");
@@ -303,18 +305,17 @@ function intlDigits(phone: string) {
   return n.length === 10 ? `1${n}` : n;
 }
 /** Text message (opens Messages on an iPhone) and WhatsApp, both with the text already written. */
-export function MessageLinks({ phone, text }: { phone: string; text: string }) {
+export function MessageLinks({ phone, text, whatsapp = text, onSend }: { phone: string; text: string; whatsapp?: string; onSend?: () => void }) {
   const { t } = useT();
   if (!phone) return null;
   const n = intlDigits(phone);
-  const body = encodeURIComponent(text);
   return (
     <>
       {/* "?&body=" is the form both iPhone and Android accept. */}
-      <a className="btn btn-soft" href={`sms:+${n}?&body=${body}`}>
+      <a className="btn btn-soft" href={`sms:+${n}?&body=${encodeURIComponent(text)}`} onClick={onSend}>
         <Icon.Sms /> {t("text_message")}
       </a>
-      <a className="btn btn-soft" href={`https://wa.me/${n}?text=${body}`} target="_blank" rel="noreferrer">
+      <a className="btn btn-soft" href={`https://wa.me/${n}?text=${encodeURIComponent(whatsapp)}`} target="_blank" rel="noreferrer" onClick={onSend}>
         <Icon.Chat /> {t("whatsapp")}
       </a>
     </>

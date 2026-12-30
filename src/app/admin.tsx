@@ -1,4 +1,3 @@
-import { Alerts } from "./alerts";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { useState } from "react";
 import { TopBar } from "./auth";
@@ -74,7 +73,6 @@ export function AdminApp({ me }: { me: Me }) {
       <TabBar tabs={TABS} tab={tab} setTab={go} badge={{ rides: open }} />
       <main className="page" data-stale={q.isPlaceholderData || undefined}>
         <TopBar />
-        <Alerts ask={me.id} />
         {q.isError && (
           <div className="alert" role="alert">
             {t("offline")}{" "}

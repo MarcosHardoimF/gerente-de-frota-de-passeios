@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { dueAmount } from "./dashboard";
 import { useT, type Key } from "./i18n";
-import { Area, Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, Seg, Sheet, telLink, Toggle, useAct, MessageLinks } from "./ui";
-import { dispatchText, money, parseMoney, type AdminData, type Ride } from "../shared";
+import { Area, Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, Seg, Sheet, telLink, Toggle, useAct, MessageLinks, rpc, useToast } from "./ui";
+import { dispatchText, money, parseMoney, type AdminData, type PastRide, type Ride } from "../shared";
 
 const show = (c: number) => (c / 100).toFixed(c % 100 ? 2 : 0);
 
@@ -161,11 +162,8 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
   const { t, dayLong, time } = useT();
   const { act, busy } = useAct();
   const { key, offers } = useStatus(r, d);
-  const [picked, setPicked] = useState<string[]>([]);
   const driver = d.drivers.find((x) => x.id === r.driver_id);
   const active = d.drivers.filter((x) => x.active);
-  const offerable = active.filter((x) => offers.find((o) => o.driver_id === x.id)?.status !== "offered");
-  const url = window.location.origin;
   const status = (s: string, msg?: string) => act("setRideStatus", { id: r.id, status: s }, msg);
   return (
     <Sheet title={r.passenger} onClose={onClose}>
@@ -226,49 +224,29 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
                   const sent = o?.status === "offered";
                   return (
                     <li key={x.id} className="offer">
-                      <label>
-                        <input
-                          type="checkbox"
-                          disabled={sent}
-                          checked={sent || picked.includes(x.id)}
-                          onChange={(e) => setPicked(e.target.checked ? [...picked, x.id] : picked.filter((p) => p !== x.id))}
+                      <strong>{x.name}</strong>
+                      <small className="muted">{[o ? t(`o_${o.status}` as Key) : x.vehicle, !x.phone && t("no_phone")].filter(Boolean).join(" · ")}</small>
+                      <span className="offer-acts">
+                        <MessageLinks
+                          phone={x.phone}
+                          text={dispatchText(r, { full: false, bold: false })}
+                          whatsapp={dispatchText(r, { full: false, bold: true })}
+                          onSend={() => !sent && void act("offerRide", { id: r.id, driver_ids: [x.id] })}
                         />
-                        <span className="grow">
-                          <strong>{x.name}</strong>
-                          <small>{o ? t(`o_${o.status}` as Key) : x.vehicle}</small>
-                          {!x.alerts && <small>{t("no_alerts")}</small>}
-                        </span>
-                      </label>
-                      {sent && (
-                        <span className="offer-acts">
-                          <MessageLinks phone={x.phone} text={dispatchText(r, { full: false, url })} />
-                          <Btn kind="soft" disabled={busy} onClick={() => act("assignRide", { id: r.id, driver_id: x.id }, t("s_assigned"))}>
-                            {t("mark_accepted")}
-                          </Btn>
+                        <Btn kind={sent ? "main" : "soft"} disabled={busy} onClick={() => act("assignRide", { id: r.id, driver_id: x.id }, t("s_assigned"))}>
+                          {t("mark_accepted")}
+                        </Btn>
+                        {sent && (
                           <Btn kind="text" disabled={busy} onClick={() => act("withdrawOffer", { id: r.id, driver_id: x.id })}>
                             {t("withdraw")}
                           </Btn>
-                        </span>
-                      )}
+                        )}
+                      </span>
                     </li>
                   );
                 })}
               </ul>
-              {offerable.length > 0 && (
-                <div className="pair">
-                  <Btn kind="soft" onClick={() => setPicked(offerable.map((x) => x.id))}>
-                    {t("select_all")}
-                  </Btn>
-                  <Btn
-                    disabled={busy || picked.length === 0}
-                    onClick={async () => {
-                      if (await act("offerRide", { id: r.id, driver_ids: picked }, t("sent"))) setPicked([]);
-                    }}
-                  >
-                    {t("send")} {picked.length > 0 && `(${picked.length})`}
-                  </Btn>
-                </div>
-              )}
+              <CopyBtn text={dispatchText(r, { full: false, bold: false })} label="copy_msg" />
             </>
           )}
         </section>
@@ -279,9 +257,12 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
           <h3>
             {t("driver")}: {driver.name}
           </h3>
+          {r.status === "assigned" && <p className="muted small">{t("send_full_hint")}</p>}
           <div className="pair wrap">
-            {r.status === "assigned" && <MessageLinks phone={driver.phone} text={dispatchText(r, { full: true })} />}
-            {r.status === "assigned" && <CopyBtn text={dispatchText(r, { full: true })} label="copy_msg" />}
+            {r.status === "assigned" && (
+              <MessageLinks phone={driver.phone} text={dispatchText(r, { full: true, bold: false })} whatsapp={dispatchText(r, { full: true, bold: true })} />
+            )}
+            {r.status === "assigned" && <CopyBtn text={dispatchText(r, { full: true, bold: false })} label="copy_msg" />}
           </div>
           {r.status === "assigned" && (
             <Btn className="wide" disabled={busy} onClick={() => status("completed", t("s_completed"))}>
@@ -317,9 +298,42 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
   );
 }
 
+/** Earlier rides of clients whose name or phone matches what is being typed. */
+function PastRides({ q, onPick }: { q: string; onPick: (r: Ride) => void }) {
+  const { t, day } = useT();
+  const [term, setTerm] = useState("");
+  useEffect(() => {
+    const id = setTimeout(() => setTerm(q.trim()), 250);
+    return () => clearTimeout(id);
+  }, [q]);
+  const { data } = useQuery({
+    queryKey: ["past", term],
+    queryFn: () => rpc<PastRide[]>("pastRides", { q: term }),
+    enabled: term.length >= 2,
+    placeholderData: (old) => old,
+  });
+  if (q.trim().length < 2 || !data?.length) return null;
+  return (
+    <ul className="past" aria-label={t("past_rides")}>
+      {data.map((r) => (
+        <li key={r.id}>
+          <button type="button" onClick={() => onPick(r)}>
+            <strong>{r.passenger}</strong>
+            <span>
+              {r.pickup} → {r.dropoff}
+            </span>
+            <small>{[day(r.date), money(r.total_cents), r.times > 1 && `${r.times}×`].filter(Boolean).join(" · ")}</small>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: string; onClose: () => void; onSaved: (id: string) => void }) {
   const { t } = useT();
   const { act, busy } = useAct();
+  const toast = useToast();
   const [collect, setCollect] = useState(r ? !!r.collect : false);
   const [tip, setTip] = useState(r ? !!r.plus_tip : true);
   const [f, setF] = useState({
@@ -338,6 +352,28 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
     commission: r && r.collect ? show(r.total_cents - r.driver_cents) : "",
   });
   const set = (k: keyof typeof f) => (v: string) => setF((o) => ({ ...o, [k]: v }));
+  const [picked, setPicked] = useState<string | null>(null);
+  /** Everything from the earlier ride except the day and time. */
+  const copy = (p: Ride) => {
+    setPicked(p.passenger);
+    setCollect(!!p.collect);
+    setTip(p.collect ? !!p.plus_tip : true);
+    setF((o) => ({
+      ...o,
+      passenger: p.passenger,
+      phone: p.phone,
+      pax: String(p.pax),
+      pickup: p.pickup,
+      pickup_note: p.pickup_note,
+      dropoff: p.dropoff,
+      notes: p.notes,
+      private_note: p.private_note,
+      total: show(p.total_cents),
+      pay: p.collect ? "" : show(p.driver_cents),
+      commission: p.collect ? show(p.total_cents - p.driver_cents) : "",
+    }));
+    toast(t("client_copied"));
+  };
   const total = parseMoney(f.total);
   const part = parseMoney(collect ? f.commission : f.pay);
   const other = total !== null && part !== null ? total - part : null;
@@ -364,11 +400,12 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
           if (saved) onSaved(saved.id);
         }}
       >
+        <Field label={t("passenger")} hint={r ? undefined : t("client_hint")} value={f.passenger} onChange={set("passenger")} required maxLength={80} autoComplete="off" />
+        {!r && f.passenger !== picked && <PastRides q={f.passenger} onPick={copy} />}
         <div className="pair">
           <Field label={t("date")} type="date" value={f.date} onChange={set("date")} required />
           <Field label={t("time")} type="time" value={f.time} onChange={set("time")} required />
         </div>
-        <Field label={t("passenger")} value={f.passenger} onChange={set("passenger")} required maxLength={80} autoComplete="off" />
         <div className="pair wide-left">
           <Field label={t("phone")} type="tel" value={f.phone} onChange={set("phone")} maxLength={40} autoComplete="off" />
           <Field label={t("pax")} value={f.pax} onChange={set("pax")} required inputMode="numeric" pattern="[1-9]|[1-5]\d|60" />

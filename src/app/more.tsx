@@ -3,7 +3,7 @@ import { Alerts } from "./alerts";
 import { PasswordForm } from "./auth";
 import { useT } from "./i18n";
 import { Btn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, MessageLinks } from "./ui";
-import type { AdminData, Driver, Me } from "../shared";
+import { hasAccess, type AdminData, type Driver, type Me } from "../shared";
 
 export function AccountCard({ me }: { me: Me }) {
   const { t } = useT();
@@ -63,7 +63,7 @@ function People({ role, list, me, onEdit }: { role: Role; list: Driver[]; me: Me
                 <Icon.Account />
                 <span className="grow">
                   <strong>{v.name}</strong>
-                  <small>{[self && t("you"), v.vehicle, v.phone, !v.active && t("inactive")].filter(Boolean).join(" · ") || v.username}</small>
+                  <small>{[self && t("you"), v.vehicle, v.phone, !v.active && t("inactive")].filter(Boolean).join(" · ") || (hasAccess(v.username) ? v.username : "")}</small>
                 </span>
                 {!self && <Icon.Right />}
               </button>
@@ -94,11 +94,14 @@ export function More({ d, me }: { d: AdminData; me: Me }) {
 function UserSheet({ role, v, onClose }: { role: Role; v: Driver | null; onClose: () => void }) {
   const { t } = useT();
   const { act, busy } = useAct();
-  const [f, setF] = useState({ name: v?.name ?? "", username: v?.username ?? "", phone: v?.phone ?? "", vehicle: v?.vehicle ?? "", active: v ? !!v.active : true });
+  const [f, setF] = useState({ name: v?.name ?? "", username: v && hasAccess(v.username) ? v.username : "", phone: v?.phone ?? "", vehicle: v?.vehicle ?? "", active: v ? !!v.active : true });
+  // Drivers normally get rides by message, so a sign-in is only made when asked for.
+  const had = role === "admin" || (!!v && hasAccess(v.username));
+  const [access, setAccess] = useState(had);
   const [temp, setTemp] = useState<string | null>(null);
   const set = (k: keyof typeof f) => (x: string | boolean) => setF((o) => ({ ...o, [k]: x }));
   const save = async (reset: boolean) => {
-    const r = await act<{ temp: string | null }>("saveUser", { role, id: v?.id ?? null, ...f, reset }, t("saved"));
+    const r = await act<{ temp: string | null }>("saveUser", { role, id: v?.id ?? null, ...f, username: access ? f.username : "", reset }, t("saved"));
     if (!r) return;
     if (r.temp) setTemp(r.temp);
     else onClose();
@@ -131,10 +134,16 @@ function UserSheet({ role, v, onClose }: { role: Role; v: Driver | null; onClose
         <Field label={t("name")} value={f.name} onChange={set("name")} required maxLength={80} autoComplete="off" />
         <Field label={t("phone")} type="tel" value={f.phone} onChange={set("phone")} maxLength={40} autoComplete="off" />
         {role === "driver" && <Field label={t("vehicle")} value={f.vehicle} onChange={set("vehicle")} maxLength={80} placeholder="Black SUV" />}
-        <Field label={t("user")} hint={t("user_hint")} value={f.username} onChange={set("username")} required autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} pattern="\s*[A-Za-z0-9._@+\-]{3,60}\s*" />
+        {!had && (
+          <>
+            <Toggle label={t("app_access")} checked={access} onChange={setAccess} />
+            {!access && <p className="muted small">{t("app_access_hint")}</p>}
+          </>
+        )}
+        {access && <Field label={t("user")} hint={t("user_hint")} value={f.username} onChange={set("username")} required autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} pattern="\s*[A-Za-z0-9._@+\-]{3,60}\s*" />}
         {v && <Toggle label={t(role === "admin" ? "active_admin" : "active_driver")} checked={f.active} onChange={set("active")} />}
       </Form>
-      {v && (
+      {v && had && (
         <Btn kind="text" disabled={busy} onClick={() => save(true)}>
           {t("reset_password")}
         </Btn>

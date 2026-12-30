@@ -15,7 +15,7 @@ import {
   verifyPassword,
 } from "./auth";
 import { isPushService, notify, publicKey, type Alert, type To } from "./push";
-import { addMonths, CATEGORIES, type DriverRide, type Me, type Ride } from "../shared";
+import { addMonths, CATEGORIES, hasAccess, type DriverRide, type Me, type Ride } from "../shared";
 
 export type Env = {
   DB: D1Database;
@@ -394,6 +394,24 @@ const ops = {
     return { id: rid };
   }),
 
+  /** The latest ride of each client and route that matches a name or phone, to start a new ride from. */
+  pastRides: op("admin", z.object({ q: z.string().trim().min(2).max(80) }), async (a, c) => {
+    const like = (s: string) => `%${s.replace(/[\\%_]/g, "\\$&")}%`;
+    const digits = a.q.replace(/\D/g, "");
+    const { results } = await c.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT r.*, COUNT(*) OVER w AS times, ROW_NUMBER() OVER (w ORDER BY date DESC, time DESC) AS n FROM rides r
+           WHERE status != 'cancelled' AND (passenger LIKE ?1 ESCAPE '\\'
+             OR (?2 != '' AND replace(replace(replace(replace(phone, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?3))
+           WINDOW w AS (PARTITION BY lower(passenger), lower(pickup), lower(dropoff))
+         ) WHERE n = 1 ORDER BY date DESC, time DESC LIMIT 6`,
+      )
+      .bind(like(a.q), digits.length >= 3 ? digits : "", like(digits))
+      .all<Ride & { times: number; n: number }>();
+    return results.map(({ n: _, ...r }) => r);
+  }),
+
   offerRide: op("admin", z.object({ id, driver_ids: z.array(id).min(1).max(100) }), async (a, c) => {
     const now = Date.now();
     await c.db.batch(
@@ -479,9 +497,21 @@ const ops = {
   /** Creates or edits a driver or a fellow admin. Nobody can edit their own access here. */
   saveUser: op(
     "admin",
-    z.object({ role: z.enum(["driver", "admin"]), id: id.nullable(), name, username, phone: text(40), vehicle: text(80), active: z.boolean(), reset: z.boolean() }),
+    z.object({ role: z.enum(["driver", "admin"]), id: id.nullable(), name, username: username.or(z.literal("")), phone: text(40), vehicle: text(80), active: z.boolean(), reset: z.boolean() }),
     async (a, c) => {
       if (a.id === c.me.id) throw new ApiError("forbidden", 403);
+      if (!a.username) {
+        // A driver who only gets rides by message: no sign-in, so the row gets a name and password nobody knows.
+        if (a.role !== "driver" || a.reset) throw new ApiError("invalid");
+        const old = a.id ? await c.db.prepare("SELECT username FROM users WHERE id = ? AND role = 'driver'").bind(a.id).first<{ username: string }>() : null;
+        if (a.id && !old) throw new ApiError("not_found", 404);
+        if (old && hasAccess(old.username)) throw new ApiError("invalid");
+        a.username = old?.username ?? `driver-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+      } else if (!hasAccess(a.username)) throw new ApiError("invalid");
+      else if (a.id && !a.reset) {
+        const old = await c.db.prepare("SELECT username FROM users WHERE id = ?").bind(a.id).first<{ username: string }>();
+        if (old && !hasAccess(old.username)) a.reset = true;
+      }
       const dup = await c.db.prepare("SELECT id FROM users WHERE username = ?").bind(a.username).first<{ id: string }>();
       if (dup && dup.id !== a.id) throw new ApiError("username_taken", 409);
       const temp = !a.id || a.reset ? randomCode(2, 4).toLowerCase() : null;
@@ -494,7 +524,7 @@ const ops = {
           )
           .bind(crypto.randomUUID(), a.role, a.name, a.username, a.phone, a.vehicle, hash, a.active ? 1 : 0, Date.now())
           .run();
-        return { temp };
+        return { temp: hasAccess(a.username) ? temp : null };
       }
       const jobs = [
         c.db

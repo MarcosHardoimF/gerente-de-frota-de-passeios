@@ -197,29 +197,39 @@ export function time12(time: string): string {
   return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
 }
 
-/** The message in the owner's own format. Always English: it goes to the drivers. */
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/**
+ * The message for the driver. Always English. `full` is for the driver who said yes: it adds the passenger's name and
+ * phone. `bold` uses WhatsApp's *bold*, which Messages on iPhone would show as asterisks.
+ */
 export function dispatchText(
   r: Pick<Ride, "date" | "time" | "passenger" | "phone" | "pax" | "pickup" | "pickup_note" | "dropoff" | "notes" | "collect" | "plus_tip" | "total_cents" | "driver_cents">,
-  opts: { full: boolean; url?: string },
+  opts: { full: boolean; bold: boolean },
 ): string {
-  const [y, m, d] = r.date.split("-");
-  const day = DAYS[new Date(Date.UTC(+y, +m - 1, +d)).getUTCDay()];
-  const block = (...l: (string | false | undefined)[]) => l.filter(Boolean).join("\n");
+  const [y, m, d] = r.date.split("-").map(Number);
+  const day = DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  const b = (s: string) => (opts.bold ? `*${s}*` : s);
+  const block = (...l: (string | false)[]) => l.filter(Boolean).join("\n");
+  const total = money(r.total_cents);
+  const driver = money(r.driver_cents);
   return [
-    block(`${m}.${d}.${y.slice(2)} ${day}`, `At ${time12(r.time)}`),
-    opts.full && block(r.passenger, r.phone),
-    block(r.pax > 1 && `${r.pax} passengers`, r.notes),
-    block("From", r.pickup, r.pickup_note),
-    block("To", r.dropoff),
+    b(opts.full ? "✅ RIDE CONFIRMED" : "🚗 NEW RIDE"),
+    block(`📅 ${day}, ${MONTHS[m - 1]} ${d}`, `🕘 ${time12(r.time).toUpperCase()}`),
+    opts.full && block(`👤 ${r.passenger}`, !!r.phone && `📞 ${r.phone}`),
+    block(`📍 ${b("Pick up:")} ${r.pickup}`, !!r.pickup_note && `(${r.pickup_note})`, `🏁 ${b("Drop off:")} ${r.dropoff}`),
+    block(`👥 ${r.pax} ${r.pax === 1 ? "passenger" : "passengers"}`, !!r.notes && `📝 ${r.notes}`),
     r.collect
-      ? block(
-          `Collect ${money(r.total_cents)}${r.plus_tip ? " plus tip" : ""}.`,
-          `Commission ${money(r.total_cents - r.driver_cents)}.`,
-        )
-      : block("Do not collect.", `I pay you ${money(r.driver_cents)}.`),
-    opts.url && `Open the app to answer: ${opts.url}`,
-    "Thank you",
+      ? block(`💵 ${b(`Collect ${total}`)} from the passenger${r.plus_tip ? ", plus tip" : ""}`, `You keep ${driver}. Send me ${money(r.total_cents - r.driver_cents)}.`)
+      : block(`💵 ${b(`You get ${driver}`)}`, "I pay you. Do not collect from the passenger."),
+    opts.full ? "Thank you!" : "Can you take it? Reply YES or NO.",
   ]
     .filter(Boolean)
     .join("\n\n");
 }
+
+/** Drivers without access to the app have a made-up username that nobody knows. */
+export const hasAccess = (username: string) => !/^driver-[0-9a-f]{12}$/.test(username);
+
+/** An earlier ride, offered as a starting point for a new one. */
+export type PastRide = Ride & { times: number };
