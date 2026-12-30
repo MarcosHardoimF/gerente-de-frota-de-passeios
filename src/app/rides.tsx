@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { loadCalendar, searchEvents } from "./calendar";
-import { dueAmount } from "./dashboard";
+import { TxSheet } from "./garage";
 import { useT, type Key } from "./i18n";
 import { Area, Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, Seg, Sheet, telLink, Toggle, useAct, MessageLinks, rpc, useToast } from "./ui";
-import { dispatchText, money, parseMoney, readEvent, type AdminData, type CalendarEvent, type PastRide, type Ride } from "../shared";
+import { dispatchText, driverShare, dueAmount, missingPay, money, parseMoney, readEvent, type AdminData, type CalendarEvent, type PastRide, type Ride, type Tx } from "../shared";
 
 const show = (c: number) => (c / 100).toFixed(c % 100 ? 2 : 0);
 
@@ -15,10 +15,12 @@ function useStatus(r: Ride, d: AdminData) {
   return { key, offers };
 }
 
+const whoDrives = (r: Ride, d: AdminData) => (r.self_drive ? d.admins : d.drivers).find((x) => x.id === r.driver_id);
+
 export function RideCard({ r, d, onOpen }: { r: Ride; d: AdminData; onOpen: () => void }) {
   const { t, day, time } = useT();
   const { key } = useStatus(r, d);
-  const driver = d.drivers.find((x) => x.id === r.driver_id);
+  const driver = whoDrives(r, d);
   const late = r.date < d.today && (r.status === "open" || r.status === "assigned");
   return (
     <button type="button" className="ride" onClick={onOpen}>
@@ -35,9 +37,10 @@ export function RideCard({ r, d, onOpen }: { r: Ride; d: AdminData; onOpen: () =
       </span>
       <Trip from={r.pickup} to={r.dropoff} />
       <span className="ride-money">
-        <span>{r.collect ? `${t("collect")} ${money(r.total_cents)}` : t("prepaid")}</span>
+        {!r.self_drive && <span>{r.collect ? `${t("collect")} ${money(r.total_cents)}` : t("prepaid")}</span>}
         <span>
-          {t("driver_gets")} {money(r.driver_cents)} · {t("you_keep")} <b>{money(r.total_cents - r.driver_cents)}</b>
+          {!r.self_drive && `${t("driver_gets")} ${money(r.driver_cents)} · `}
+          {t("you_keep")} <b>{money(r.total_cents - driverShare(r))}</b>
         </span>
       </span>
     </button>
@@ -56,14 +59,16 @@ export function Trip({ from, to, note }: { from: string; to: string; note?: stri
   );
 }
 
-export function Rides({ d, month, setMonth }: { d: AdminData; month: string; setMonth: (m: string) => void }) {
-  const { t } = useT();
+export function Rides({ d, month, setMonth, start }: { start: string | null; d: AdminData; month: string; setMonth: (m: string) => void }) {
+  const { t, cat, day } = useT();
   const [view, setView] = useState<"upcoming" | "settle" | "history">("upcoming");
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(start);
+  const [entry, setEntry] = useState<Tx | "new" | null>(null);
   const [edit, setEdit] = useState<Ride | "new" | null>(null);
   const upcoming = d.rides.filter((r) => r.status === "open" || r.status === "assigned");
   const settle = d.rides.filter((r) => r.status === "completed" && !r.settled_at && dueAmount(r) > 0);
   const history = d.rides.filter((r) => (r.status === "completed" || r.status === "cancelled") && r.date.startsWith(month)).reverse();
+  const costs = d.tx.filter((x) => x.business === "rides" && x.date.startsWith(month));
   const current = d.rides.find((r) => r.id === open);
   const list = view === "upcoming" ? upcoming : history;
   return (
@@ -95,6 +100,36 @@ export function Rides({ d, month, setMonth }: { d: AdminData; month: string; set
             <RideCard key={r.id} r={r} d={d} onOpen={() => setOpen(r.id)} />
           ))}
         </div>
+      )}
+      {view === "history" && (
+        <section className="card">
+          <div className="card-head">
+            <h2>{t("ride_costs")}</h2>
+            <Btn kind="soft" onClick={() => setEntry("new")}>
+              <Icon.Add /> {t("add")}
+            </Btn>
+          </div>
+          {costs.length === 0 && <p className="muted">{t("ride_costs_hint")}</p>}
+          <ul className="rows">
+            {costs.map((x) => (
+              <li key={x.id}>
+                <button type="button" className="row" onClick={() => setEntry(x)}>
+                  <span className="grow">
+                    <strong>{cat(x.category)}</strong>
+                    <small>{[day(x.date), x.note].filter(Boolean).join(" · ")}</small>
+                  </span>
+                  <span className={`num ${x.kind}`}>
+                    {x.kind === "in" ? "+" : "−"}
+                    {money(x.amount_cents)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {entry && (
+        <TxSheet business="rides" cars={[]} x={entry === "new" ? null : entry} kind={entry === "new" ? "out" : entry.kind} car={null} date={d.today.startsWith(month) ? d.today : `${month}-01`} onClose={() => setEntry(null)} />
       )}
       {current && !edit && <RideSheet r={current} d={d} onClose={() => setOpen(null)} onEdit={() => setEdit(current)} />}
       {edit && (
@@ -163,11 +198,13 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
   const { t, dayLong, time } = useT();
   const { act, busy } = useAct();
   const { key, offers } = useStatus(r, d);
-  const driver = d.drivers.find((x) => x.id === r.driver_id);
+  const driver = whoDrives(r, d);
+  const [cost, setCost] = useState(false);
   const active = d.drivers.filter((x) => x.active);
   const status = (s: string, msg?: string) => act("setRideStatus", { id: r.id, status: s }, msg);
+  if (cost) return <TxSheet key="cost" business="rides" cars={[]} x={null} kind="out" car={null} date={r.date <= d.today ? r.date : d.today} note={r.passenger} onClose={() => setCost(false)} />;
   return (
-    <Sheet title={r.passenger} onClose={onClose}>
+    <Sheet key="ride" title={r.passenger} onClose={onClose}>
       <div className="ride-detail">
         <span className={`chip s-${key}`}>{t(`s_${key}` as Key)}</span>
         <p className="when">
@@ -185,16 +222,18 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
         )}
         <dl className="split">
           <div>
-            <dt>{r.collect ? `${t("collect")}${r.plus_tip ? ` (${t("d_tip")})` : ""}` : t("client_paid")}</dt>
+            <dt>{r.collect && !r.self_drive ? `${t("collect")}${r.plus_tip ? ` (${t("d_tip")})` : ""}` : t("client_paid")}</dt>
             <dd>{money(r.total_cents)}</dd>
           </div>
-          <div>
-            <dt>{t("driver_gets")}</dt>
-            <dd>{money(r.driver_cents)}</dd>
-          </div>
+          {!r.self_drive && (
+            <div>
+              <dt>{t("driver_gets")}</dt>
+              <dd>{money(r.driver_cents)}</dd>
+            </div>
+          )}
           <div>
             <dt>{t("you_keep")}</dt>
-            <dd>{money(r.total_cents - r.driver_cents)}</dd>
+            <dd>{money(r.total_cents - driverShare(r))}</dd>
           </div>
         </dl>
         <div className="pair">
@@ -213,7 +252,11 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
 
       {r.status === "open" && (
         <section className="block">
+          <Btn kind="soft" className="wide" disabled={busy} onClick={() => act("driveMyself", { id: r.id }, t("s_assigned"))}>
+            <Icon.Car /> {t("drive_myself")}
+          </Btn>
           <h3>{t("send_to")}</h3>
+          {missingPay(r) && <p className="alert small">{t("missing_pay")}</p>}
           {active.length === 0 ? (
             <p className="muted">{t("no_drivers")}</p>
           ) : (
@@ -256,15 +299,15 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
       {driver && r.status !== "cancelled" && (
         <section className="block">
           <h3>
-            {t("driver")}: {driver.name}
+            {r.self_drive ? `${t("drives")}: ${driver.name}` : `${t("driver")}: ${driver.name}`}
           </h3>
-          {r.status === "assigned" && <p className="muted small">{t("send_full_hint")}</p>}
-          <div className="pair wrap">
+          {r.status === "assigned" && !r.self_drive && <p className="muted small">{t("send_full_hint")}</p>}
+          {!r.self_drive && <div className="pair wrap">
             {r.status === "assigned" && (
               <MessageLinks phone={driver.phone} text={dispatchText(r, { full: true, bold: false })} whatsapp={dispatchText(r, { full: true, bold: true })} />
             )}
             {r.status === "assigned" && <CopyBtn text={dispatchText(r, { full: true, bold: false })} label="copy_msg" />}
-          </div>
+          </div>}
           {r.status === "assigned" && (
             <Btn className="wide" disabled={busy} onClick={() => status("completed", t("s_completed"))}>
               {t("mark_done")}
@@ -278,6 +321,11 @@ function RideSheet({ r, d, onClose, onEdit }: { r: Ride; d: AdminData; onClose: 
         </section>
       )}
 
+      {(r.status === "assigned" || r.status === "completed") && (
+        <Btn kind="soft" className="wide" onClick={() => setCost(true)}>
+          <Icon.Add /> {t("add_ride_cost")}
+        </Btn>
+      )}
       <div className="foot-acts">
         {r.status === "completed" && !r.settled_at && (
           <Btn kind="text" disabled={busy} onClick={() => status("assigned")}>
@@ -355,6 +403,7 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
   const toast = useToast();
   const [collect, setCollect] = useState(r ? !!r.collect : false);
   const [tip, setTip] = useState(r ? !!r.plus_tip : true);
+  const [self, setSelf] = useState(!!r?.self_drive);
   const [f, setF] = useState({
     date: r?.date ?? today,
     time: r?.time ?? "",
@@ -385,6 +434,7 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
     setEvent(null);
     setPicked(p.passenger);
     setCollect(!!p.collect);
+    setSelf(!!p.self_drive);
     setTip(p.collect ? !!p.plus_tip : true);
     setF((o) => ({
       ...o,
@@ -418,10 +468,12 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
               ...rest,
               id: r?.id ?? null,
               pax: Number(pax),
-              collect,
-              plus_tip: tip,
+              // When an administrator drives there is no share to fill in; an existing one is kept in case a driver takes over.
+              collect: self ? !!r?.collect : collect,
+              plus_tip: self ? !!r?.plus_tip : tip,
+              self_drive: self,
               total_cents: total ?? -1,
-              driver_cents: collect ? (other ?? -1) : (part ?? -1),
+              driver_cents: self ? Math.min(r?.driver_cents ?? 0, total ?? 0) : collect ? (other ?? -1) : (part ?? -1),
             },
             t("saved"),
           );
@@ -450,6 +502,11 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
         <Area label={t("notes_driver")} value={f.notes} onChange={set("notes")} placeholder={t("notes_ph")} />
         <fieldset>
           <legend>{t("payment")}</legend>
+          {!r && <Toggle label={t("drive_myself")} checked={self} onChange={setSelf} />}
+          {self ? (
+            <MoneyField label={t("client_paid")} value={f.total} onChange={set("total")} required />
+          ) : (
+          <>
           <Seg
             label={t("payment")}
             value={collect ? "collect" : "prepaid"}
@@ -472,6 +529,8 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
             <p className="result" data-bad={other < 0 || undefined}>
               {t(collect ? "driver_gets" : "you_keep")} <strong>{money(other)}</strong>
             </p>
+          )}
+          </>
           )}
         </fieldset>
         <Area label={t("private_note")} value={f.private_note} onChange={set("private_note")} />

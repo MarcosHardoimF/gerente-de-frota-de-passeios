@@ -12,6 +12,8 @@ Management app for Turo cars, private rides with partner drivers, and Uber drivi
 - Cars with monthly payment and insurance posted automatically on the due day
 - Rides sent to drivers by text message or WhatsApp, ready written; typing a returning client's name copies the last ride
 - Search of past clients in a Google calendar (read only)
+- Home screen with one chart per job and a total; tapping a chart opens its details
+- Private rides driven by a partner or by an administrator, with fuel, tolls and tips
 - Daily reminder to write down the day's income and expenses, at the hour each administrator picks
 - Push notifications: drivers are told about new, changed and cancelled rides; admins about answers
 - Separate admin and driver access, temporary passwords, recovery codes

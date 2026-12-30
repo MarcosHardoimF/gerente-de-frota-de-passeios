@@ -16,7 +16,8 @@ export function florida(at = new Date()): { date: string; hour: number } {
 export async function reminderText(db: D1Database, date: string): Promise<(lang: Lang) => Payload> {
   const n = await db
     .prepare(
-      `SELECT (SELECT COUNT(*) FROM tx WHERE date = ?1 AND auto = 0 AND deleted_at IS NULL) AS notes,
+      `SELECT (SELECT COUNT(*) FROM tx WHERE date = ?1 AND auto = 0 AND deleted_at IS NULL)
+              + (SELECT COUNT(*) FROM ride_tx WHERE date = ?1 AND deleted_at IS NULL) AS notes,
               (SELECT COUNT(*) FROM rides WHERE status = 'assigned' AND date <= ?1) AS rides`,
     )
     .bind(date)

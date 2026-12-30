@@ -1,8 +1,8 @@
-import { useState } from "react";
-import { Stats } from "./dashboard";
+import { useRef, useState } from "react";
+import { Stats } from "./job";
 import { useT } from "./i18n";
 import { Btn, ConfirmBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, photoToJpeg, Pick, Seg, Sheet, Toggle, useAct, useToast } from "./ui";
-import { CATEGORIES, money, parseMoney, sum, type AdminData, type Business, type Kind, type Tx, type Vehicle } from "../shared";
+import { CATEGORIES, money, parseMoney, sum, type AdminData, type Business, type Kind, type Ledger, type Tx, type Vehicle } from "../shared";
 
 const totals = (list: Tx[]) => sum(list.map((x) => ({ kind: x.kind, amount: x.amount_cents })));
 const show = (c: number) => (c ? (c / 100).toFixed(c % 100 ? 2 : 0) : "");
@@ -178,8 +178,9 @@ function CarSheet({ business, v, onClose }: { business: Business; v: Vehicle | n
   );
 }
 
-export function TxSheet({ business, cars, x, kind: k0, car, date, onClose }: { business: Business; cars: Vehicle[]; x: Tx | null; kind: Kind; car: string | null; date: string; onClose: () => void }) {
+export function TxSheet({ business, cars, x, kind: k0, car, date, note = "", onClose }: { business: Ledger; cars: Vehicle[]; x: Tx | null; kind: Kind; car: string | null; date: string; note?: string; onClose: () => void }) {
   const { t, cat } = useT();
+  const form = useRef<HTMLDivElement>(null);
   const { act, busy } = useAct();
   const [kind, setKind] = useState<Kind>(k0);
   const usable = cars.filter((v) => v.active);
@@ -189,15 +190,17 @@ export function TxSheet({ business, cars, x, kind: k0, car, date, onClose }: { b
     // With a single car there is nothing to choose.
     vehicle: x ? (x.vehicle_id ?? "") : (car ?? (usable.length === 1 ? usable[0].id : "")),
     date: x?.date ?? date,
-    note: x?.note ?? "",
+    note: x?.note ?? note,
   });
   const set = (k: keyof typeof f) => (v: string) => setF((o) => ({ ...o, [k]: v }));
   return (
     <Sheet title={t(x ? "edit_entry" : kind === "in" ? "add_income" : "add_expense")} onClose={onClose}>
+      <div ref={form}>
       <Form
         busy={busy}
         label={t("save")}
-        onSubmit={async () => {
+        again={x ? undefined : t("save_again")}
+        onSubmit={async (again) => {
           const ok = await act(
             "saveTx",
             {
@@ -212,7 +215,10 @@ export function TxSheet({ business, cars, x, kind: k0, car, date, onClose }: { b
             },
             t("saved"),
           );
-          if (ok) onClose();
+          if (!ok) return;
+          if (!again) return onClose();
+          setF((o) => ({ ...o, amount: "", note: "" }));
+          form.current?.querySelector("input")?.focus();
         }}
       >
         <Seg<Kind>
@@ -235,7 +241,7 @@ export function TxSheet({ business, cars, x, kind: k0, car, date, onClose }: { b
             </option>
           ))}
         </Pick>
-        <Pick label={t("car")} value={f.vehicle} onChange={set("vehicle")}>
+        {business !== "rides" && <Pick label={t("car")} value={f.vehicle} onChange={set("vehicle")}>
           <option value="">{t("no_car")}</option>
           {cars
             .filter((v) => v.active || v.id === f.vehicle)
@@ -244,10 +250,11 @@ export function TxSheet({ business, cars, x, kind: k0, car, date, onClose }: { b
                 {[v.name, v.year, v.plate].filter(Boolean).join(" ")}
               </option>
             ))}
-        </Pick>
+        </Pick>}
         <Field label={t("date")} type="date" value={f.date} onChange={set("date")} required />
         <Field label={t("note")} value={f.note} onChange={set("note")} maxLength={200} />
       </Form>
+      </div>
       {x && (
         <ConfirmBtn
           confirm={t("confirm_delete")}

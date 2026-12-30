@@ -2,13 +2,13 @@ import { useState } from "react";
 import { TxSheet } from "./garage";
 import { useT, type Key } from "./i18n";
 import { Btn, Icon, Pick, Sheet, Toggle, useAct } from "./ui";
-import { money, time12, type AdminData, type Business, type Kind, type Me } from "../shared";
+import { money, time12, type AdminData, type Ledger, type Kind, type Me } from "../shared";
 
 /** Everything for closing the day in one place; the daily reminder opens it. */
 export function DaySheet({ d, onClose }: { d: AdminData; onClose: () => void }) {
   const { t, cat, day } = useT();
   const { act, busy } = useAct();
-  const [add, setAdd] = useState<{ business: Business; kind: Kind } | null>(null);
+  const [add, setAdd] = useState<{ business: Ledger; kind: Kind } | null>(null);
   if (add)
     return (
       <TxSheet key="add" business={add.business} kind={add.kind} cars={d.vehicles.filter((v) => v.business === add.business)} x={null} car={null} date={d.today} onClose={() => setAdd(null)} />
@@ -16,7 +16,7 @@ export function DaySheet({ d, onClose }: { d: AdminData; onClose: () => void }) 
   const rides = d.rides.filter((r) => r.status === "assigned" && r.date <= d.today);
   return (
     <Sheet key="day" title={t("day_title")} onClose={onClose}>
-      {(["turo", "uber"] as const).map((b) => {
+      {(["turo", "uber", "rides"] as const).map((b) => {
         const list = d.tx.filter((x) => x.business === b && x.date === d.today && !x.auto);
         return (
           <section key={b} className="block">

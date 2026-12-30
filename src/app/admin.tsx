@@ -80,7 +80,9 @@ export function AdminApp({ me }: { me: Me }) {
     setMonth(nowMonth());
     setDayOpen(true);
   };
-  const go = (x: Tab) => {
+  const [ride, setRide] = useState<string | null>(null);
+  const go = (x: Tab, rideId: string | null = null) => {
+    setRide(rideId);
     setTab(x);
     window.scrollTo(0, 0);
   };
@@ -88,7 +90,7 @@ export function AdminApp({ me }: { me: Me }) {
   const open = d?.rides.filter((r) => r.status === "open").length;
   return (
     <div className="shell">
-      <TabBar tabs={TABS} tab={tab} setTab={go} badge={{ rides: open }} />
+      <TabBar tabs={TABS} tab={tab} setTab={(x) => go(x)} badge={{ rides: open }} />
       <main className="page" data-stale={q.isPlaceholderData || undefined}>
         <TopBar />
         {q.isError && (
@@ -102,13 +104,13 @@ export function AdminApp({ me }: { me: Me }) {
         {!d ? (
           !q.isError && <div className="skeleton" aria-label={t("loading")} />
         ) : tab === "home" ? (
-          <Dashboard d={d} month={month} setMonth={setMonth} go={go} />
+          <Dashboard d={d} month={month} setMonth={setMonth} go={go} openDay={openDay} />
         ) : tab === "cars" ? (
           <Garage key="turo" business="turo" d={d} month={month} setMonth={setMonth} />
         ) : tab === "uber" ? (
           <Garage key="uber" business="uber" d={d} month={month} setMonth={setMonth} />
         ) : tab === "rides" ? (
-          <Rides d={d} month={month} setMonth={setMonth} />
+          <Rides key={ride} start={ride} d={d} month={month} setMonth={setMonth} />
         ) : (
           <More d={d} me={me} openDay={openDay} />
         )}

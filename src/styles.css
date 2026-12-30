@@ -359,3 +359,20 @@ body:has(.sheet[open]) { overflow: hidden; }
 .break { overflow-wrap: anywhere; }
 .steps { margin: 0; padding-left: 1.25rem; display: grid; gap: 6px; }
 .center { text-align: center; }
+.job-card { grid-template-columns: minmax(0, 1fr) 132px; align-items: center; width: 100%; }
+.job-card > span:first-child { display: grid; gap: 4px; }
+.job-name { display: flex; align-items: center; gap: 8px; font-size: 1.0625rem; font-weight: 700; line-height: 1.25; }
+.job-name svg { color: var(--ink-2); }
+.job-net { font-size: 1.625rem; line-height: 1.2; letter-spacing: -0.02em; }
+.mini-bars { display: flex; align-items: flex-end; gap: 7px; height: 72px; border-bottom: 1px solid var(--line); }
+.mini-bars > span { flex: 1; display: flex; align-items: flex-end; gap: 2px; height: 100%; opacity: 0.4; }
+.mini-bars > span:last-child { opacity: 1; }
+.mini-bars i { flex: 1; border-radius: 3px 3px 0 0; }
+.mini-axis { display: flex; justify-content: space-between; padding-top: 4px; font-size: 0.75rem; color: var(--ink-2); }
+.mini-bars .in, .hbars .in { background: var(--in); }
+.mini-bars .out, .hbars .out { background: var(--out); }
+.hbars { display: grid; gap: 12px; }
+.hbars li { display: grid; gap: 4px; }
+.hbars li > span { display: flex; justify-content: space-between; gap: 12px; }
+.hbars i { display: block; height: 10px; min-width: 2px; border-radius: 0 4px 4px 0; }
+.cap::first-letter { text-transform: uppercase; }

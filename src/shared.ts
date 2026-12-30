@@ -1,5 +1,7 @@
 // Types and pure helpers used by both the server and the interface.
 export type Business = "turo" | "uber";
+/** Whose money it is: the two car businesses, or the private rides. */
+export type Ledger = Business | "rides";
 export type Kind = "in" | "out";
 export type RideStatus = "open" | "assigned" | "completed" | "cancelled";
 
@@ -39,7 +41,7 @@ export type Vehicle = {
 };
 export type Tx = {
   id: string;
-  business: Business;
+  business: Ledger;
   vehicle_id: string | null;
   kind: Kind;
   category: string;
@@ -66,7 +68,9 @@ export type Ride = {
   total_cents: number;
   driver_cents: number;
   status: RideStatus;
+  /** The driver, or the administrator when `self_drive` is 1. */
   driver_id: string | null;
+  self_drive: number;
   settled_at: number | null;
 };
 export type Offer = {
@@ -108,7 +112,7 @@ export type DriverRide = {
 };
 export type DriverData = { today: string; rides: DriverRide[] };
 
-export const CATEGORIES: Record<Business, Record<Kind, string[]>> = {
+export const CATEGORIES: Record<Ledger, Record<Kind, string[]>> = {
   turo: {
     in: ["trip", "reimbursement", "other"],
     out: ["maintenance", "payment", "insurance", "cleaning", "fuel", "tolls", "other"],
@@ -117,7 +121,17 @@ export const CATEGORIES: Record<Business, Record<Kind, string[]>> = {
     in: ["uber", "tips", "other"],
     out: ["fuel", "maintenance", "payment", "insurance", "cleaning", "tolls", "other"],
   },
+  rides: {
+    in: ["tips", "other"],
+    out: ["fuel", "tolls", "cleaning", "maintenance", "other"],
+  },
 };
+
+/** The driver's share; nothing when an administrator drove. */
+export const driverShare = (r: { driver_cents: number; self_drive: number }) => (r.self_drive ? 0 : r.driver_cents);
+/** What changes hands after the ride: the driver's pay, or the commission the driver collected. */
+export const dueAmount = (r: { collect: number; total_cents: number; driver_cents: number; self_drive: number }) =>
+  r.self_drive ? 0 : r.collect ? r.total_cents - r.driver_cents : r.driver_cents;
 
 export function addMonths(ym: string, n: number): string {
   const [y, m] = ym.split("-").map(Number);
@@ -152,11 +166,14 @@ export type Totals = { in: number; out: number };
 export type Movement = {
   id: string;
   date: string;
-  business: "turo" | "rides" | "uber";
+  business: Ledger;
   kind: Kind;
   category: string;
   label: string;
   amount: number;
+  vehicle_id?: string | null;
+  /** The ride behind it, when it comes from one. */
+  ride?: string;
 };
 
 /** Every money movement: ledger entries plus completed rides (client total in, driver share out). */
@@ -171,12 +188,13 @@ export function movements(d: AdminData): Movement[] {
     category: x.category,
     label: [x.vehicle_id && names.get(x.vehicle_id), x.note].filter(Boolean).join(" · "),
     amount: x.amount_cents,
+    vehicle_id: x.vehicle_id,
   }));
   for (const r of d.rides) {
     if (r.status !== "completed") continue;
-    const base = { date: r.date, business: "rides" as const };
+    const base = { date: r.date, business: "rides" as const, ride: r.id };
     out.push({ ...base, id: r.id + ":in", kind: "in", category: "ride", label: r.passenger, amount: r.total_cents });
-    if (r.driver_cents > 0)
+    if (driverShare(r) > 0)
       out.push({
         ...base,
         id: r.id + ":out",
@@ -231,6 +249,9 @@ export function dispatchText(
     .filter(Boolean)
     .join("\n\n");
 }
+
+/** No amount for the driver yet, as when an administrator had planned to drive. */
+export const missingPay = (r: Ride) => r.driver_cents === 0;
 
 /** Drivers without access to the app have a made-up username that nobody knows. */
 export const hasAccess = (username: string) => !/^driver-[0-9a-f]{12}$/.test(username);

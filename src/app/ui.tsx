@@ -166,7 +166,7 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   );
 }
 
-export function Form({ onSubmit, children, busy, label }: { onSubmit: () => void; children: ReactNode; busy: boolean; label: string }) {
+export function Form({ onSubmit, children, busy, label, again }: { onSubmit: (again: boolean) => void; children: ReactNode; busy: boolean; label: string; again?: string }) {
   const toast = useToast();
   const { t } = useT();
   const [tried, setTried] = useState(false);
@@ -184,13 +184,19 @@ export function Form({ onSubmit, children, busy, label }: { onSubmit: () => void
           toast(t("required"), true);
           return;
         }
-        onSubmit();
+        setTried(false);
+        onSubmit((e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "again");
       }}
     >
       {children}
       <Btn type="submit" disabled={busy} className="wide">
         {label}
       </Btn>
+      {again && (
+        <Btn type="submit" value="again" kind="soft" disabled={busy} className="wide">
+          {again}
+        </Btn>
+      )}
     </form>
   );
 }

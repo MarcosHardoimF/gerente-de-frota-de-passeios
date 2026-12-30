@@ -56,6 +56,18 @@ r=await rpc(A,"saveUser",{role:"driver",id:null,name:"Sms Only",username:"",phon
 const so=(await rpc(A,"adminData",{month:M})).data.drivers.find(x=>x.name==="Sms Only");ok("hidden username",/^driver-[0-9a-f]{12}$/.test(so.username),so);
 r=await rpc(A,"saveUser",{role:"driver",id:so.id,name:"Sms Two",username:"",phone:"",vehicle:"",active:true,reset:false});ok("edit keeps no access",r.s===200&&r.data.temp===null,r);
 r=await rpc(A,"saveUser",{role:"driver",id:so.id,name:"Sms Two",username:"smstwo",phone:"",vehicle:"",active:true,reset:false});ok("giving access makes a password",!!r.data?.temp,r);
+{const net=async()=>{const x=(await rpc(A,"adminData",{month:M})).data;return x};const meId=(await rpc(A,"me")).data.me.id;
+r=await rpc(A,"saveRide",{...base,passenger:"Own Ride",total_cents:12000,driver_cents:0,self_drive:true});const own=r.data.id;let g=(await net()).rides.find(x=>x.id===own);ok("own ride assigned to me",g.status==="assigned"&&g.self_drive===1&&g.driver_id===meId,g);
+r=await rpc(A,"setRideStatus",{id:own,status:"completed"});ok("own ride completes",r.s===200,r);
+r=await rpc(A,"saveRide",{...base,passenger:"Switch",total_cents:12000,driver_cents:8000});const sw=r.data.id;await rpc(A,"offerRide",{id:sw,driver_ids:[so.id]});r=await rpc(A,"driveMyself",{id:sw});ok("drive myself",r.s===200,r);r=await rpc(A,"driveMyself",{id:sw});ok("not twice",r.error==="taken",r);
+r=await rpc(A,"setRideStatus",{id:sw,status:"open"});g=(await net()).rides.find(x=>x.id===sw);ok("back to a driver keeps the pay",g.self_drive===0&&g.driver_id===null&&g.driver_cents===8000,g);
+r=await rpc(J,"driveMyself",{id:sw});ok("drivers cannot use it",r.s===403||r.s===401,r);
+const cost={id:null,business:"rides",vehicle_id:null,kind:"out",category:"fuel",amount_cents:3000,date:base.date,note:"Own Ride"};
+r=await rpc(A,"saveTx",cost);ok("ride cost",r.s===200,r);let k=(await net()).tx.find(x=>x.business==="rides");ok("ride cost listed",k?.amount_cents===3000&&k.vehicle_id===null,k);
+r=await rpc(A,"saveTx",{...cost,id:k.id,amount_cents:3500});ok("ride cost edited",(await net()).tx.find(x=>x.id===k.id).amount_cents===3500,r);
+r=await rpc(A,"saveTx",{...cost,category:"payment"});ok("wrong category refused",r.s===400,r);r=await rpc(A,"saveTx",{...cost,id:"nope"});ok("unknown cost",r.s===404,r);
+await rpc(A,"deleteTx",{id:k.id});ok("ride cost deleted",!(await net()).tx.some(x=>x.id===k.id));
+for(const x of [own,sw]){await rpc(A,"setRideStatus",{id:x,status:"assigned"});await rpc(A,"setRideStatus",{id:x,status:"cancelled"})}}
 r=await rpc(J,"deleteDriver",{id:so.id});ok("drivers cannot delete drivers",r.s===403||r.s===401,r);r=await rpc(A,"deleteDriver",{id:so.id});ok("delete driver",r.s===200,r);r=await rpc(A,"deleteDriver",{id:so.id});ok("delete twice",r.s===404,r);
 r=await rpc(A,"setReminder",{hour:21});ok("reminder hour",r.s===200&&(await rpc(A,"adminData",{month:M})).data.admins.some(x=>x.remind_at===21),r);
 r=await rpc(A,"saveUser",{role:"admin",id:null,name:"x",username:"",phone:"",vehicle:"",active:true,reset:false});ok("admin needs username",r.s===400,r);
@@ -67,7 +79,7 @@ r=await rpc(A,"pastRides",{q:"%%"});ok("wildcards are literal",r.data.length===0
 r=await rpc(J,"pastRides",{q:"stone"});ok("drivers cannot search clients",r.s===403||r.s===401,r);
 r=await rpc({},"recover",{username:"second",code:"",password:"password9"});ok("no recovery without a code",r.error==="bad_code",r);
 r=await rpc(D,"changePassword",{current:pw,password:"unclepass1"});ok("uncle gets own recovery code",!!r.data?.recovery,r);
-r=await rpc(D,"adminData",{month:M});ok("second admin sees everything",r.data?.rides.length===5&&r.data.admins.length===2,r);
+r=await rpc(D,"adminData",{month:M});ok("second admin sees everything",r.data?.rides.length===7&&r.data.admins.length===2,r);
 const boss=r.data.admins.find(x=>x.username==="boss").id,unc=r.data.admins.find(x=>x.username==="second").id;
 r=await rpc(D,"saveUser",{role:"admin",id:unc,name:"x",username:"xxx",phone:"",vehicle:"",active:false,reset:false});ok("cannot lock self out",r.s===403,r);
 r=await rpc(D,"saveUser",{role:"driver",id:boss,name:"x",username:"xxx",phone:"",vehicle:"",active:false,reset:true});ok("role mismatch does nothing",(await rpc(A,"me")).data.me?.username==="boss",r);

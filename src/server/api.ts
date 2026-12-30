@@ -38,10 +38,10 @@ class ApiError extends Error {
   }
 }
 type Ctx = { db: D1Database; setupHash: string; request: Request; me: Me; setCookie: (c: string) => void; vapid?: string; later: (p: Promise<unknown>) => void };
-type AlertRow = Pick<Ride, "id" | "date" | "time" | "pickup" | "dropoff" | "driver_cents" | "driver_id" | "status">;
+type AlertRow = Pick<Ride, "id" | "date" | "time" | "pickup" | "dropoff" | "driver_cents" | "driver_id" | "self_drive" | "status">;
 
 const rideRow = (c: Ctx, id: string) =>
-  c.db.prepare("SELECT id, date, time, pickup, dropoff, driver_cents, driver_id, status FROM rides WHERE id = ?").bind(id).first<AlertRow>();
+  c.db.prepare("SELECT id, date, time, pickup, dropoff, driver_cents, driver_id, self_drive, status FROM rides WHERE id = ?").bind(id).first<AlertRow>();
 async function savedCalendar(db: D1Database): Promise<{ link: string; name: string } | null> {
   const row = await db.prepare("SELECT value FROM settings WHERE key = 'calendar'").first<{ value: string }>();
   return row ? JSON.parse(row.value) : null;
@@ -150,6 +150,8 @@ const rideInput = z
     plus_tip: z.boolean(),
     total_cents: cents,
     driver_cents: cents,
+    /** Only for a new ride: whoever saves it will drive. */
+    self_drive: z.boolean().optional(),
   })
   .refine((r) => !r.collect || r.driver_cents <= r.total_cents);
 
@@ -263,8 +265,12 @@ const ops = {
       c.db.prepare(`SELECT id, name, username, phone, vehicle, active, deleted_at IS NOT NULL AS deleted, ${hasAlerts} AS alerts FROM users WHERE role = 'driver' ORDER BY active DESC, name`).bind(Date.now()),
       c.db
         .prepare(
-          `SELECT id, business, vehicle_id, kind, category, amount_cents, date, note, auto FROM tx
-           WHERE deleted_at IS NULL AND date BETWEEN ? AND ? ORDER BY date DESC, created_at DESC`,
+          `SELECT id, business, vehicle_id, kind, category, amount_cents, date, note, auto, created_at FROM tx
+             WHERE deleted_at IS NULL AND date BETWEEN ?1 AND ?2
+           UNION ALL
+           SELECT id, 'rides', NULL, kind, category, amount_cents, date, note, 0, created_at FROM ride_tx
+             WHERE deleted_at IS NULL AND date BETWEEN ?1 AND ?2
+           ORDER BY date DESC, created_at DESC`,
         )
         .bind(from, to),
       c.db.prepare(`SELECT * FROM rides WHERE ${pending} ORDER BY date, time`).bind(from, to),
@@ -334,7 +340,7 @@ const ops = {
     z
       .object({
         id: id.nullable(),
-        business: z.enum(["turo", "uber"]),
+        business: z.enum(["turo", "uber", "rides"]),
         vehicle_id: id.nullable(),
         kind: z.enum(["in", "out"]),
         category: z.string().max(20),
@@ -344,6 +350,18 @@ const ops = {
       })
       .refine((t) => CATEGORIES[t.business][t.kind].includes(t.category)),
     async (a, c) => {
+      if (a.business === "rides") {
+        if (a.vehicle_id) throw new ApiError("invalid");
+        const vals = [a.kind, a.category, a.amount_cents, a.date, a.note];
+        const r = a.id
+          ? await c.db.prepare("UPDATE ride_tx SET kind=?, category=?, amount_cents=?, date=?, note=? WHERE id=? AND deleted_at IS NULL").bind(...vals, a.id).run()
+          : await c.db
+              .prepare("INSERT INTO ride_tx (kind, category, amount_cents, date, note, id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+              .bind(...vals, crypto.randomUUID(), Date.now())
+              .run();
+        if (!changed(r)) throw new ApiError("not_found", 404);
+        return {};
+      }
       if (a.vehicle_id) {
         const v = await c.db.prepare("SELECT 1 AS x FROM vehicles WHERE id = ? AND business = ?").bind(a.vehicle_id, a.business).first();
         if (!v) throw new ApiError("not_found", 404);
@@ -368,7 +386,7 @@ const ops = {
 
   // Kept as a hidden row so a deleted monthly entry is not posted again.
   deleteTx: op("admin", z.object({ id }), async (a, c) => {
-    await c.db.prepare("UPDATE tx SET deleted_at = ? WHERE id = ?").bind(Date.now(), a.id).run();
+    await c.db.batch(["tx", "ride_tx"].map((table) => c.db.prepare(`UPDATE ${table} SET deleted_at = ? WHERE id = ?`).bind(Date.now(), a.id)));
     return {};
   }),
 
@@ -388,7 +406,7 @@ const ops = {
         .run();
       if (!changed(r)) throw new ApiError("not_found", 404);
       const seen = ["date", "time", "passenger", "phone", "pax", "pickup", "pickup_note", "dropoff", "notes", "total_cents", "driver_cents"] as const;
-      if (before?.status === "assigned" && before.driver_id && (seen.some((k) => before[k] !== a[k]) || !!before.collect !== a.collect))
+      if (before?.status === "assigned" && before.driver_id && !before.self_drive && (seen.some((k) => before[k] !== a[k]) || !!before.collect !== a.collect))
         alert(c, { users: [before.driver_id] }, "changed", await rideRow(c, a.id));
       return { id: a.id };
     }
@@ -396,9 +414,9 @@ const ops = {
     await c.db
       .prepare(
         `INSERT INTO rides (date, time, passenger, phone, pax, pickup, pickup_note, dropoff, notes, private_note,
-         collect, plus_tip, total_cents, driver_cents, rev, id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         collect, plus_tip, total_cents, driver_cents, rev, id, created_at, status, driver_id, self_drive) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
-      .bind(...vals, rid, Date.now())
+      .bind(...vals, rid, Date.now(), ...(a.self_drive ? ["assigned", c.me.id, 1] : ["open", null, 0]))
       .run();
     return { id: rid };
   }),
@@ -489,13 +507,24 @@ const ops = {
     return {};
   }),
 
+  /** The administrator drives this one, so nobody is paid for it. */
+  driveMyself: op("admin", z.object({ id }), async (a, c) => {
+    const r = await c.db
+      .prepare("UPDATE rides SET driver_id = ?, self_drive = 1, status = 'assigned' WHERE id = ? AND status = 'open'")
+      .bind(c.me.id, a.id)
+      .run();
+    if (!changed(r)) throw new ApiError("taken", 409);
+    await c.db.prepare("DELETE FROM offers WHERE ride_id = ?").bind(a.id).run();
+    return {};
+  }),
+
   setRideStatus: op("admin", z.object({ id, status: z.enum(["open", "completed", "cancelled", "assigned"]) }), async (a, c) => {
     const before = await rideRow(c, a.id);
-    const driver = before?.status === "assigned" && before.driver_id;
+    const driver = before?.status === "assigned" && !before.self_drive && before.driver_id;
     if (a.status === "open") {
       // Reopen: the ride goes back to having no driver and no pending offers.
       await c.db.batch([
-        c.db.prepare("UPDATE rides SET status = 'open', driver_id = NULL, settled_at = NULL WHERE id = ?").bind(a.id),
+        c.db.prepare("UPDATE rides SET status = 'open', driver_id = NULL, self_drive = 0, settled_at = NULL WHERE id = ?").bind(a.id),
         c.db.prepare("DELETE FROM offers WHERE ride_id = ?").bind(a.id),
       ]);
       if (driver) alert(c, { users: [driver] }, "removed", before);
