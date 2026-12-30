@@ -15,7 +15,8 @@ import {
   verifyPassword,
 } from "./auth";
 import { CalendarError, calendarName, openCalendar } from "./calendar";
-import { isPushService, notify, publicKey, type Alert, type To } from "./push";
+import { alertText, isPushService, notify, publicKey, type Alert, type To } from "./push";
+import { florida, reminderText } from "./reminder";
 import { addMonths, CATEGORIES, hasAccess, type DriverRide, type Me, type Ride } from "../shared";
 
 export type Env = {
@@ -24,6 +25,8 @@ export type Env = {
   SETUP_HASH?: string;
   /** Private key for push notifications (JWK). Without it, alerts are simply not offered. */
   VAPID_KEY?: string;
+  /** The app's address: tells the push services who sends the daily reminder. */
+  ORIGIN?: string;
 };
 
 class ApiError extends Error {
@@ -46,7 +49,7 @@ async function savedCalendar(db: D1Database): Promise<{ link: string; name: stri
 
 /** Alerts go out after the answer, so the screen never waits for them. */
 const alert = (c: Ctx, to: To, kind: Alert, ride?: AlertRow | null) =>
-  c.later(notify({ db: c.db, vapid: c.vapid, origin: new URL(c.request.url).origin }, to, kind, ride ?? undefined, c.me.name));
+  c.later(notify({ db: c.db, vapid: c.vapid, origin: new URL(c.request.url).origin }, to, (lang) => alertText(kind, lang, ride ?? undefined, c.me.name)));
 
 const id = z.string().min(1).max(80);
 const text = (max: number) => z.string().trim().max(max);
@@ -257,7 +260,7 @@ const ops = {
         `SELECT id, business, name, year, plate, payment_cents, insurance_cents, due_day, active, image_id
          FROM vehicles ORDER BY active DESC, name`,
       ),
-      c.db.prepare(`SELECT id, name, username, phone, vehicle, active, ${hasAlerts} AS alerts FROM users WHERE role = 'driver' ORDER BY active DESC, name`).bind(Date.now()),
+      c.db.prepare(`SELECT id, name, username, phone, vehicle, active, deleted_at IS NOT NULL AS deleted, ${hasAlerts} AS alerts FROM users WHERE role = 'driver' ORDER BY active DESC, name`).bind(Date.now()),
       c.db
         .prepare(
           `SELECT id, business, vehicle_id, kind, category, amount_cents, date, note, auto FROM tx
@@ -268,7 +271,7 @@ const ops = {
       c.db
         .prepare(`SELECT ride_id, driver_id, status, sent_at FROM offers WHERE ride_id IN (SELECT id FROM rides WHERE ${pending})`)
         .bind(from, to),
-      c.db.prepare(`SELECT id, name, username, phone, vehicle, active, ${hasAlerts} AS alerts FROM users WHERE role = 'admin' ORDER BY created_at`).bind(Date.now()),
+      c.db.prepare(`SELECT id, name, username, phone, vehicle, active, remind_at, ${hasAlerts} AS alerts FROM users WHERE role = 'admin' ORDER BY created_at`).bind(Date.now()),
     ]);
     return {
       admins: admins.results,
@@ -526,14 +529,15 @@ const ops = {
       if (!a.username) {
         // A driver who only gets rides by message: no sign-in, so the row gets a name and password nobody knows.
         if (a.role !== "driver" || a.reset) throw new ApiError("invalid");
-        const old = a.id ? await c.db.prepare("SELECT username FROM users WHERE id = ? AND role = 'driver'").bind(a.id).first<{ username: string }>() : null;
+        const old = a.id ? await c.db.prepare("SELECT username FROM users WHERE id = ? AND role = 'driver' AND deleted_at IS NULL").bind(a.id).first<{ username: string }>() : null;
         if (a.id && !old) throw new ApiError("not_found", 404);
         if (old && hasAccess(old.username)) throw new ApiError("invalid");
         a.username = old?.username ?? `driver-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
       } else if (!hasAccess(a.username)) throw new ApiError("invalid");
       else if (a.id && !a.reset) {
-        const old = await c.db.prepare("SELECT username FROM users WHERE id = ?").bind(a.id).first<{ username: string }>();
-        if (old && !hasAccess(old.username)) a.reset = true;
+        const old = await c.db.prepare("SELECT username FROM users WHERE id = ? AND deleted_at IS NULL").bind(a.id).first<{ username: string }>();
+        if (!old) throw new ApiError("not_found", 404);
+        if ( !hasAccess(old.username)) a.reset = true;
       }
       const dup = await c.db.prepare("SELECT id FROM users WHERE username = ?").bind(a.username).first<{ id: string }>();
       if (dup && dup.id !== a.id) throw new ApiError("username_taken", 409);
@@ -551,7 +555,7 @@ const ops = {
       }
       const jobs = [
         c.db
-          .prepare("UPDATE users SET name=?, username=?, phone=?, vehicle=?, active=? WHERE id=? AND role=?")
+          .prepare("UPDATE users SET name=?, username=?, phone=?, vehicle=?, active=? WHERE id=? AND role=? AND deleted_at IS NULL")
           .bind(a.name, a.username, a.phone, a.vehicle, a.active ? 1 : 0, a.id, a.role),
       ];
       if (hash)
@@ -565,6 +569,40 @@ const ops = {
       return { temp };
     },
   ),
+
+  /** Past rides keep the driver's name; everything else about them goes. */
+  deleteDriver: op("admin", z.object({ id }), async (a, c) => {
+    const found = await c.db.prepare("SELECT 1 AS x FROM users WHERE id = ? AND role = 'driver' AND deleted_at IS NULL").bind(a.id).first();
+    if (!found) throw new ApiError("not_found", 404);
+    const free = "NOT EXISTS (SELECT 1 FROM rides WHERE driver_id = ?1 AND status = 'assigned')";
+    const [r] = await c.db.batch([
+      c.db
+        .prepare(`UPDATE users SET deleted_at = ?2, active = 0, username = ?3, phone = '', vehicle = '', pass_hash = '' WHERE id = ?1 AND ${free}`)
+        .bind(a.id, Date.now(), `driver-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`),
+      c.db.prepare(`DELETE FROM push_subs WHERE session IN (SELECT token_hash FROM sessions WHERE user_id = ?1) AND ${free}`).bind(a.id),
+      c.db.prepare(`DELETE FROM sessions WHERE user_id = ?1 AND ${free}`).bind(a.id),
+      c.db.prepare(`DELETE FROM offers WHERE driver_id = ?1 AND status != 'accepted' AND ${free}`).bind(a.id),
+      c.db.prepare("DELETE FROM users WHERE id = ?1 AND deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM rides WHERE driver_id = ?1)").bind(a.id),
+    ]);
+    if (!changed(r)) throw new ApiError("driver_busy", 409);
+    return {};
+  }),
+
+  setReminder: op("admin", z.object({ hour: z.number().int().min(0).max(23).nullable() }), async (a, c) => {
+    const now = florida();
+    // An hour that already passed today starts tomorrow.
+    await c.db
+      .prepare("UPDATE users SET remind_at = ?, reminded_on = ? WHERE id = ?")
+      .bind(a.hour, a.hour !== null && a.hour <= now.hour ? now.date : null, c.me.id)
+      .run();
+    return {};
+  }),
+
+  testReminder: op("admin", none, async (_, c) => {
+    const say = await reminderText(c.db, today());
+    c.later(notify({ db: c.db, vapid: c.vapid, origin: new URL(c.request.url).origin }, { session: (await tokenHash(c.request))! }, say));
+    return {};
+  }),
 
   driverData: op("driver", none, async (_, c) => {
     const now = today();

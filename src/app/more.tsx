@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Alerts } from "./alerts";
 import { PasswordForm } from "./auth";
+import { ReminderCard } from "./day";
 import { useT } from "./i18n";
-import { Btn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, MessageLinks, rpc } from "./ui";
+import { Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, MessageLinks, rpc } from "./ui";
 import { hasAccess, type AdminData, type Driver, type Me } from "../shared";
 
 export function AccountCard({ me }: { me: Me }) {
@@ -76,7 +77,7 @@ function People({ role, list, me, onEdit }: { role: Role; list: Driver[]; me: Me
   );
 }
 
-export function More({ d, me }: { d: AdminData; me: Me }) {
+export function More({ d, me, openDay }: { d: AdminData; me: Me; openDay: () => void }) {
   const { t } = useT();
   const [edit, setEdit] = useState<{ role: Role; v: Driver | null } | null>(null);
   return (
@@ -84,9 +85,10 @@ export function More({ d, me }: { d: AdminData; me: Me }) {
       <header className="title">
         <h1>{t("more")}</h1>
       </header>
-      <People role="driver" list={d.drivers} me={me} onEdit={(v) => setEdit({ role: "driver", v })} />
+      <People role="driver" list={d.drivers.filter((v) => !v.deleted)} me={me} onEdit={(v) => setEdit({ role: "driver", v })} />
       <People role="admin" list={d.admins} me={me} onEdit={(v) => setEdit({ role: "admin", v })} />
       <CalendarCard />
+      <ReminderCard d={d} me={me} onOpen={openDay} />
       <AccountCard me={me} />
       {edit && <UserSheet role={edit.role} v={edit.v} onClose={() => setEdit(null)} />}
     </>
@@ -188,6 +190,20 @@ function UserSheet({ role, v, onClose }: { role: Role; v: Driver | null; onClose
         <Btn kind="text" disabled={busy} onClick={() => save(true)}>
           {t("reset_password")}
         </Btn>
+      )}
+      {v && role === "driver" && (
+        <>
+          <ConfirmBtn
+            confirm={t("confirm_delete")}
+            disabled={busy}
+            onConfirm={async () => {
+              if (await act("deleteDriver", { id: v.id }, t("deleted"))) onClose();
+            }}
+          >
+            {t("delete_driver")}
+          </ConfirmBtn>
+          <p className="muted small center">{t("delete_driver_hint")}</p>
+        </>
       )}
     </Sheet>
   );

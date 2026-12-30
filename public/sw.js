@@ -15,15 +15,21 @@ self.addEventListener("push", (e) => {
       tag: m.tag || "general",
       renotify: true,
       icon: "/app-512.png",
+      data: { open: m.open },
     }),
   );
 });
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
+  const open = e.notification.data && e.notification.data.open;
   e.waitUntil(
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
-      .then((open) => (open[0] ? open[0].focus() : self.clients.openWindow("/"))),
+      .then((all) => {
+        if (!all[0]) return self.clients.openWindow(open ? `/?open=${open}` : "/");
+        if (open) all[0].postMessage({ open });
+        return all[0].focus();
+      }),
   );
 });

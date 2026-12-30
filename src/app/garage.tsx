@@ -178,14 +178,16 @@ function CarSheet({ business, v, onClose }: { business: Business; v: Vehicle | n
   );
 }
 
-function TxSheet({ business, cars, x, kind: k0, car, date, onClose }: { business: Business; cars: Vehicle[]; x: Tx | null; kind: Kind; car: string | null; date: string; onClose: () => void }) {
+export function TxSheet({ business, cars, x, kind: k0, car, date, onClose }: { business: Business; cars: Vehicle[]; x: Tx | null; kind: Kind; car: string | null; date: string; onClose: () => void }) {
   const { t, cat } = useT();
   const { act, busy } = useAct();
   const [kind, setKind] = useState<Kind>(k0);
+  const usable = cars.filter((v) => v.active);
   const [f, setF] = useState({
     amount: show(x?.amount_cents ?? 0),
     category: x?.category ?? CATEGORIES[business][k0][0],
-    vehicle: x ? (x.vehicle_id ?? "") : (car ?? ""),
+    // With a single car there is nothing to choose.
+    vehicle: x ? (x.vehicle_id ?? "") : (car ?? (usable.length === 1 ? usable[0].id : "")),
     date: x?.date ?? date,
     note: x?.note ?? "",
   });

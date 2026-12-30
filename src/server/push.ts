@@ -73,7 +73,9 @@ export async function encrypt(text: string, p256dh: string, auth: string): Promi
 }
 
 export type Alert = "on" | "offered" | "assigned" | "changed" | "cancelled" | "removed" | "accepted" | "declined" | "completed";
-type Lang = "en" | "pt";
+export type Lang = "en" | "pt";
+/** What the phone shows; `open` names the screen a tap leads to. */
+export type Payload = { title: string; body: string; tag: string; open?: string };
 const DAYS_PT = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
 const TITLES: Record<Alert, Record<Lang, string>> = {
   on: { en: "Alerts are on", pt: "Avisos ativados" },
@@ -89,7 +91,7 @@ const TITLES: Record<Alert, Record<Lang, string>> = {
 
 type AlertRide = Pick<Ride, "id" | "date" | "time" | "pickup" | "dropoff" | "driver_cents">;
 
-export function alertText(kind: Alert, lang: Lang, r?: AlertRide, who = "") {
+export function alertText(kind: Alert, lang: Lang, r?: AlertRide, who = ""): Payload {
   const title = TITLES[kind][lang].replace("{pay}", () => money(r?.driver_cents ?? 0)).replace("{who}", () => who);
   if (!r)
     return { title, body: lang === "pt" ? "Você será avisado por aqui." : "You will be told here.", tag: "alerts" };
@@ -107,9 +109,7 @@ export type To = { users: string[] } | { admins: true } | { session: string };
 export async function notify(
   c: { db: D1Database; vapid?: string; origin: string },
   to: To,
-  kind: Alert,
-  ride?: AlertRide,
-  who?: string,
+  say: (lang: Lang) => Payload,
 ): Promise<void> {
   if (!c.vapid) return;
   const jwk = c.vapid;
@@ -144,7 +144,7 @@ export async function notify(
               ttl: "43200",
               urgency: "high",
             },
-            body: await encrypt(JSON.stringify(alertText(kind, s.lang, ride, who)), s.p256dh, s.auth),
+            body: await encrypt(JSON.stringify(say(s.lang)), s.p256dh, s.auth),
           });
           await res.body?.cancel();
           // The device removed the app or turned alerts off.

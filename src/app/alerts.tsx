@@ -31,13 +31,14 @@ function wasAsked(user: string) {
  * Without `ask` it is the settings card. With `ask` (the user's id) it opens by itself the first time this person uses
  * this device; `card` also keeps a card on the screen while alerts are off.
  */
-export function Alerts({ ask, card = !ask }: { ask?: string; card?: boolean }) {
+export function Alerts({ ask, card = !ask, admin }: { ask?: string; card?: boolean; admin?: boolean }) {
   const { t, err, lang } = useT();
   const toast = useToast();
+  const askId = ask && (admin ? `${ask}-daily` : ask);
   const key = useQuery({ queryKey: ["alertsKey"], queryFn: () => rpc<{ key: string | null }>("alertsKey"), staleTime: Infinity }).data?.key;
   const [on, setOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
-  const [asking, setAsking] = useState(() => !!ask && !wasAsked(ask));
+  const [asking, setAsking] = useState(() => !!askId && !wasAsked(askId));
 
   // Opening the app re-registers this device, so alerts follow the person who is signed in and their language.
   useEffect(() => {
@@ -101,18 +102,18 @@ export function Alerts({ ask, card = !ask }: { ask?: string; card?: boolean }) {
   const needsInstall = isIos() && !standalone();
   const blocked = supported() && Notification.permission === "denied";
   const can = supported() && !blocked && !needsInstall;
-  if (ask && asking && (can || needsInstall)) {
+  if (askId && asking && (can || needsInstall)) {
     const close = () => {
       try {
-        localStorage.setItem(askedKey(ask), "1");
+        localStorage.setItem(askedKey(askId), "1");
       } catch {
         // It will ask again next time.
       }
       setAsking(false);
     };
     return (
-      <Sheet title={t("alerts_ask")} onClose={close}>
-        <p>{t(needsInstall ? "alerts_install" : "alerts_ask_body")}</p>
+      <Sheet title={t(admin ? "remind_ask" : "alerts_ask")} onClose={close}>
+        <p>{t(needsInstall ? "alerts_install" : admin ? "remind_ask_body" : "alerts_ask_body")}</p>
         {can && (
           <Btn
             className="wide"

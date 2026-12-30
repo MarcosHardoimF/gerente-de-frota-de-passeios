@@ -1,7 +1,9 @@
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Alerts } from "./alerts";
 import { TopBar } from "./auth";
 import { Dashboard } from "./dashboard";
+import { DaySheet } from "./day";
 import { Garage } from "./garage";
 import { Rides } from "./rides";
 import { LogoLine } from "./logo";
@@ -62,6 +64,22 @@ export function AdminApp({ me }: { me: Me }) {
     refetchInterval: 20_000,
     placeholderData: keepPreviousData,
   });
+  // The daily reminder opens the app here, whether it was closed ("/?open=day") or already open (message).
+  const [dayOpen, setDayOpen] = useState(() => new URLSearchParams(window.location.search).get("open") === "day");
+  useEffect(() => {
+    if (window.location.search) window.history.replaceState(null, "", "/");
+    const on = (e: MessageEvent) => {
+      if (e.data?.open !== "day") return;
+      setMonth(nowMonth());
+      setDayOpen(true);
+    };
+    navigator.serviceWorker?.addEventListener("message", on);
+    return () => navigator.serviceWorker?.removeEventListener("message", on);
+  }, []);
+  const openDay = () => {
+    setMonth(nowMonth());
+    setDayOpen(true);
+  };
   const go = (x: Tab) => {
     setTab(x);
     window.scrollTo(0, 0);
@@ -92,8 +110,9 @@ export function AdminApp({ me }: { me: Me }) {
         ) : tab === "rides" ? (
           <Rides d={d} month={month} setMonth={setMonth} />
         ) : (
-          <More d={d} me={me} />
+          <More d={d} me={me} openDay={openDay} />
         )}
+        {d && dayOpen ? <DaySheet d={d} onClose={() => setDayOpen(false)} /> : <Alerts ask={me.id} admin />}
       </main>
     </div>
   );

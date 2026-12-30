@@ -1,5 +1,6 @@
-import type { ExecutionContext, Fetcher } from "@cloudflare/workers-types";
+import type { ExecutionContext, Fetcher, ScheduledController } from "@cloudflare/workers-types";
 import { handleCalendar, handleImage, handleRpc, type Env } from "./api";
+import { sendReminders } from "./reminder";
 
 /** Only / and /api/* reach this Worker; Cloudflare serves everything else from dist/ (see wrangler.jsonc). */
 export default {
@@ -21,5 +22,8 @@ export default {
     res.headers.set("strict-transport-security", "max-age=63072000; includeSubDomains");
     res.headers.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
     return res;
+  },
+  async scheduled(event: ScheduledController, env: Env): Promise<void> {
+    await sendReminders({ db: env.DB, vapid: env.VAPID_KEY, origin: env.ORIGIN ?? "https://localhost" }, new Date(event.scheduledTime));
   },
 };

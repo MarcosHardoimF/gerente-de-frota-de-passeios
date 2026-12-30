@@ -56,6 +56,8 @@ r=await rpc(A,"saveUser",{role:"driver",id:null,name:"Sms Only",username:"",phon
 const so=(await rpc(A,"adminData",{month:M})).data.drivers.find(x=>x.name==="Sms Only");ok("hidden username",/^driver-[0-9a-f]{12}$/.test(so.username),so);
 r=await rpc(A,"saveUser",{role:"driver",id:so.id,name:"Sms Two",username:"",phone:"",vehicle:"",active:true,reset:false});ok("edit keeps no access",r.s===200&&r.data.temp===null,r);
 r=await rpc(A,"saveUser",{role:"driver",id:so.id,name:"Sms Two",username:"smstwo",phone:"",vehicle:"",active:true,reset:false});ok("giving access makes a password",!!r.data?.temp,r);
+r=await rpc(J,"deleteDriver",{id:so.id});ok("drivers cannot delete drivers",r.s===403||r.s===401,r);r=await rpc(A,"deleteDriver",{id:so.id});ok("delete driver",r.s===200,r);r=await rpc(A,"deleteDriver",{id:so.id});ok("delete twice",r.s===404,r);
+r=await rpc(A,"setReminder",{hour:21});ok("reminder hour",r.s===200&&(await rpc(A,"adminData",{month:M})).data.admins.some(x=>x.remind_at===21),r);
 r=await rpc(A,"saveUser",{role:"admin",id:null,name:"x",username:"",phone:"",vehicle:"",active:true,reset:false});ok("admin needs username",r.s===400,r);
 r=await rpc(A,"saveUser",{role:"driver",id:null,name:"x",username:"driver-0123456789ab",phone:"",vehicle:"",active:true,reset:false});ok("reserved username refused",r.s===400,r);
 const st={...base,passenger:"Ms Stone 100%",phone:"(305) 555-0188"};for(const [t,x] of [["08:00",{total_cents:100,driver_cents:50}],["09:00",{total_cents:12000,driver_cents:8000}],["10:00",{dropoff:"Elsewhere"}]])await rpc(A,"saveRide",{...st,time:t,...x});

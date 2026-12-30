@@ -6,6 +6,9 @@
   // Password hashing needs more CPU than the free plan's 10 ms; this caps runaway requests.
   "limits": { "cpu_ms": 2000 },
   "observability": { "enabled": true },
+  // Every hour, for the daily reminder: each administrator picks the hour, in Florida time.
+  "triggers": { "crons": ["0 * * * *"] },
+  "vars": { "ORIGIN": "https://example.com" },
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application",

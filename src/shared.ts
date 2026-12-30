@@ -20,6 +20,10 @@ export type Driver = {
   active: number;
   /** 1 when at least one of their devices receives alerts. */
   alerts: number;
+  /** 1 when removed: only the name is kept, for past rides. */
+  deleted?: number;
+  /** Administrators only: hour of the daily reminder. */
+  remind_at?: number | null;
 };
 export type Vehicle = {
   id: string;
