@@ -357,3 +357,4 @@ body:has(.sheet[open]) { overflow: hidden; }
 .original { display: grid; gap: 4px; padding: 12px 14px; border-radius: 14px; background: var(--ok-bg); }
 .original p { white-space: pre-line; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .break { overflow-wrap: anywhere; }
+.steps { margin: 0; padding-left: 1.25rem; display: grid; gap: 6px; }

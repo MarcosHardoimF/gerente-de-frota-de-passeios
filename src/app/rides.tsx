@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { loadCalendar, searchEvents } from "./calendar";
 import { dueAmount } from "./dashboard";
 import { useT, type Key } from "./i18n";
 import { Area, Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, MoneyField, MonthNav, Seg, Sheet, telLink, Toggle, useAct, MessageLinks, rpc, useToast } from "./ui";
@@ -312,16 +313,11 @@ function PastRides({ q, onPick, onEvent }: { q: string; onPick: (r: Ride) => voi
     enabled: term.length >= 2,
     placeholderData: (old) => old,
   });
-  const linked = !!useQuery({ queryKey: ["calendar"], queryFn: () => rpc<{ robot: string | null; calendar: string | null }>("calendar"), staleTime: 60_000 }).data?.calendar;
-  const cal = useQuery({
-    queryKey: ["cal", term],
-    queryFn: () => rpc<CalendarEvent[]>("searchCalendar", { q: term }),
-    enabled: linked && term.length >= 3,
-    staleTime: 60_000,
-    retry: false,
-  });
+  const linked = !!useQuery({ queryKey: ["calendar"], queryFn: () => rpc<{ name: string | null }>("calendar"), staleTime: 60_000 }).data?.name;
+  const cal = useQuery({ queryKey: ["calendar", "events"], queryFn: loadCalendar, enabled: linked, staleTime: 300_000, retry: false });
+  const events = useMemo(() => (cal.data && term.length >= 2 ? searchEvents(cal.data, term) : []), [cal.data, term]);
   if (q.trim().length < 2) return null;
-  const note = !linked || term.length < 3 ? null : cal.isError ? err(cal.error.message) : cal.isPending ? t("cal_searching") : cal.data.length ? null : t("cal_none");
+  const note = !linked || term.length < 2 ? null : cal.isError ? err(cal.error.message) : cal.isPending ? t("cal_searching") : events.length ? null : t("cal_none");
   return (
     <>
     {!!data?.length && <ul className="past" aria-label={t("past_rides")}>
@@ -337,8 +333,8 @@ function PastRides({ q, onPick, onEvent }: { q: string; onPick: (r: Ride) => voi
         </li>
       ))}
     </ul>}
-    {!!cal.data?.length && <ul className="past" aria-label={t("calendar")}>
-      {cal.data.map((e) => (
+    {!!events.length && <ul className="past" aria-label={t("calendar")}>
+      {events.map((e) => (
         <li key={e.id}>
           <button type="button" onClick={() => onEvent(e)}>
             <strong>{e.title}</strong>

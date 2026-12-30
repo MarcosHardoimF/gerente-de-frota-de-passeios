@@ -14,7 +14,7 @@ import {
   tooManyAttempts,
   verifyPassword,
 } from "./auth";
-import { CalendarError, checkCalendar, robotEmail, searchCalendar } from "./google";
+import { CalendarError, calendarName, openCalendar } from "./calendar";
 import { isPushService, notify, publicKey, type Alert, type To } from "./push";
 import { addMonths, CATEGORIES, hasAccess, type DriverRide, type Me, type Ride } from "../shared";
 
@@ -24,8 +24,6 @@ export type Env = {
   SETUP_HASH?: string;
   /** Private key for push notifications (JWK). Without it, alerts are simply not offered. */
   VAPID_KEY?: string;
-  /** Google service account (JSON), to search the calendar shared with it. */
-  GOOGLE_KEY?: string;
 };
 
 class ApiError extends Error {
@@ -36,12 +34,16 @@ class ApiError extends Error {
     super(code);
   }
 }
-type Ctx = { db: D1Database; setupHash: string; request: Request; me: Me; setCookie: (c: string) => void; vapid?: string; google?: string; later: (p: Promise<unknown>) => void };
+type Ctx = { db: D1Database; setupHash: string; request: Request; me: Me; setCookie: (c: string) => void; vapid?: string; later: (p: Promise<unknown>) => void };
 type AlertRow = Pick<Ride, "id" | "date" | "time" | "pickup" | "dropoff" | "driver_cents" | "driver_id" | "status">;
 
 const rideRow = (c: Ctx, id: string) =>
   c.db.prepare("SELECT id, date, time, pickup, dropoff, driver_cents, driver_id, status FROM rides WHERE id = ?").bind(id).first<AlertRow>();
-const calendarId = async (c: Ctx) => (await c.db.prepare("SELECT value FROM settings WHERE key = 'calendar'").first<{ value: string }>())?.value ?? null;
+async function savedCalendar(db: D1Database): Promise<{ link: string; name: string } | null> {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = 'calendar'").first<{ value: string }>();
+  return row ? JSON.parse(row.value) : null;
+}
+
 /** Alerts go out after the answer, so the screen never waits for them. */
 const alert = (c: Ctx, to: To, kind: Alert, ride?: AlertRow | null) =>
   c.later(notify({ db: c.db, vapid: c.vapid, origin: new URL(c.request.url).origin }, to, kind, ride ?? undefined, c.me.name));
@@ -416,25 +418,21 @@ const ops = {
     return results.map(({ n: _, ...r }) => r);
   }),
 
-  calendar: op("admin", none, async (_, c) => ({ robot: robotEmail(c.google), calendar: await calendarId(c) })),
+  /** The secret address itself is never sent back to a screen. */
+  calendar: op("admin", none, async (_, c) => ({ name: (await savedCalendar(c.db))?.name ?? null })),
 
   /** Saved only after the calendar really opened, so a wrong address never stays. */
-  setCalendar: op("admin", z.object({ calendar: z.union([z.literal(""), z.string().trim().toLowerCase().max(200).regex(/^[^\s@/]+@[^\s@/]+$/)]) }), async (a, c) => {
-    if (!a.calendar) {
+  setCalendar: op("admin", z.object({ link: z.string().trim().max(500) }), async (a, c) => {
+    if (!a.link) {
       await c.db.prepare("DELETE FROM settings WHERE key = 'calendar'").run();
       return { name: null };
     }
-    const name = await checkCalendar(c.google, a.calendar);
+    const name = await calendarName(a.link);
     await c.db
       .prepare("INSERT INTO settings (key, value) VALUES ('calendar', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-      .bind(a.calendar)
+      .bind(JSON.stringify({ link: a.link, name }))
       .run();
     return { name };
-  }),
-
-  searchCalendar: op("admin", z.object({ q: z.string().trim().min(2).max(80) }), async (a, c) => {
-    const calendar = await calendarId(c);
-    return calendar && robotEmail(c.google) ? searchCalendar(c.google, calendar, a.q) : [];
   }),
 
   offerRide: op("admin", z.object({ id, driver_ids: z.array(id).min(1).max(100) }), async (a, c) => {
@@ -714,7 +712,7 @@ export async function handleRpc(request: Request, env: Env, later: (p: Promise<u
     }
     const args = o.schema.safeParse(body.args ?? {});
     if (!args.success) throw new ApiError("invalid");
-    const data = await o.run(args.data, { db, setupHash: env.SETUP_HASH ?? "", request, me: me as Me, setCookie: (k) => cookies.push(k), vapid: env.VAPID_KEY, google: env.GOOGLE_KEY, later });
+    const data = await o.run(args.data, { db, setupHash: env.SETUP_HASH ?? "", request, me: me as Me, setCookie: (k) => cookies.push(k), vapid: env.VAPID_KEY, later });
     return json({ data }, 200, cookies);
   } catch (e) {
     if (e instanceof ApiError) return json({ error: e.code }, e.status);
@@ -733,4 +731,20 @@ export async function handleImage(request: Request, env: Env, imageId: string): 
   return new Response(Uint8Array.from(atob(img.data), (ch) => ch.charCodeAt(0)), {
     headers: { "content-type": img.mime, "cache-control": "private, max-age=31536000, immutable" },
   });
+}
+
+/** Passes the calendar through to an administrator's device, which does the searching. */
+export async function handleCalendar(request: Request, env: Env): Promise<Response> {
+  if (request.headers.get("x-jobs-dj") !== "1" || request.headers.get("sec-fetch-site") === "cross-site") return json({ error: "forbidden" }, 403);
+  const me = await currentUser(env.DB, request);
+  if (!me) return json({ error: "signed_out" }, 401);
+  if (me.role !== "admin" || me.must_change) return json({ error: "forbidden" }, 403);
+  try {
+    const saved = await savedCalendar(env.DB);
+    if (!saved) return json({ error: "not_found" }, 404);
+    const res = await openCalendar(saved.link);
+    return new Response(res.body, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+  } catch (e) {
+    return json({ error: e instanceof CalendarError ? e.message : "server" }, 502);
+  }
 }

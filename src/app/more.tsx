@@ -96,31 +96,35 @@ export function More({ d, me }: { d: AdminData; me: Me }) {
 function CalendarCard() {
   const { t } = useT();
   const { act, busy } = useAct();
-  const [id, setId] = useState("");
-  const q = useQuery({ queryKey: ["calendar"], queryFn: () => rpc<{ robot: string | null; calendar: string | null }>("calendar") }).data;
+  const [link, setLink] = useState("");
+  const q = useQuery({ queryKey: ["calendar"], queryFn: () => rpc<{ name: string | null }>("calendar") }).data;
   if (!q) return null;
   return (
     <section className="card">
       <h2>{t("calendar")}</h2>
       <p className="muted">{t("cal_intro")}</p>
-      {!q.robot ? (
-        <p>{t("cal_setup")}</p>
-      ) : q.calendar ? (
+      {q.name ? (
         <>
           <p>
-            {t("cal_on")} <strong className="break">{q.calendar}</strong>
+            {t("cal_on")} <strong className="break">{q.name}</strong>
           </p>
-          <Btn kind="soft" disabled={busy} onClick={() => act("setCalendar", { calendar: "" })}>
+          <Btn kind="soft" disabled={busy} onClick={() => act("setCalendar", { link: "" })}>
             {t("cal_off")}
           </Btn>
         </>
       ) : (
         <>
-          <p>{t("cal_robot")}</p>
-          <strong className="break">{q.robot}</strong>
-          <CopyBtn text={q.robot} label="cal_copy" />
-          <Form busy={busy} label={t("cal_connect")} onSubmit={() => act("setCalendar", { calendar: id }, t("cal_ok"))}>
-            <Field label={t("cal_id")} hint={t("cal_id_hint")} type="email" value={id} onChange={setId} required maxLength={200} autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} />
+          <ol className="steps">
+            <li>{t("cal_how1")}</li>
+            <li>{t("cal_how2")}</li>
+            <li>{t("cal_how3")}</li>
+            <li>{t("cal_how4")}</li>
+          </ol>
+          <a className="btn btn-soft" href="https://calendar.google.com/calendar/u/0/r/settings" target="_blank" rel="noreferrer">
+            {t("cal_open")}
+          </a>
+          <Form busy={busy} label={t("cal_connect")} onSubmit={async () => void ((await act("setCalendar", { link }, t("cal_ok"))) && setLink(""))}>
+            <Field label={t("cal_link")} hint={t("cal_link_hint")} type="password" value={link} onChange={setLink} required maxLength={500} autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} />
           </Form>
         </>
       )}

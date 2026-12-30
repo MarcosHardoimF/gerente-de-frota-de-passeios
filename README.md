@@ -11,7 +11,7 @@ Management app for Turo cars, private rides with partner drivers, and Uber drivi
 - Dashboard with money in and out per business, month by month
 - Cars with monthly payment and insurance posted automatically on the due day
 - Rides sent to drivers by text message or WhatsApp, ready written; typing a returning client's name copies the last ride
-- Search of past clients in a shared Google calendar (read only)
+- Search of past clients in a Google calendar (read only)
 - Push notifications: drivers are told about new, changed and cancelled rides; admins about answers
 - Separate admin and driver access, temporary passwords, recovery codes
 - English and Portuguese, light and dark, installable on the phone's home screen
@@ -37,7 +37,6 @@ screens (needs Playwright). Each needs a fresh local database; set `BASE` to use
     npx wrangler d1 migrations apply DB --remote
     npx wrangler secret put SETUP_HASH
     node scripts/vapid.mjs | npx wrangler secret put VAPID_KEY   # turns on push notifications
-    npx wrangler secret put GOOGLE_KEY < service-account.json     # optional: calendar search
     npm run deploy
 
 The activation code creates the first administrator and stops working after that. Needs the Workers Paid plan:
