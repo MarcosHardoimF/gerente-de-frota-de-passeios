@@ -15,6 +15,7 @@ import {
   verifyPassword,
 } from "./auth";
 import { CalendarError, calendarName, openCalendar } from "./calendar";
+import { googleReady, googleStart } from "./google";
 import { alertText, isPushService, notify, publicKey, type Alert, type To } from "./push";
 import { florida, reminderText } from "./reminder";
 import { addMonths, CATEGORIES, hasAccess, type DriverRide, type Me, type Ride } from "../shared";
@@ -27,6 +28,9 @@ export type Env = {
   VAPID_KEY?: string;
   /** The app's address: tells the push services who sends the daily reminder. */
   ORIGIN?: string;
+  /** Google sign-in client. Without both, the button does not appear. */
+  GOOGLE_ID?: string;
+  GOOGLE_SECRET?: string;
 };
 
 class ApiError extends Error {
@@ -37,7 +41,7 @@ class ApiError extends Error {
     super(code);
   }
 }
-type Ctx = { db: D1Database; setupHash: string; request: Request; me: Me; setCookie: (c: string) => void; vapid?: string; later: (p: Promise<unknown>) => void };
+type Ctx = { env: Env; db: D1Database; setupHash: string; request: Request; me: Me; setCookie: (c: string) => void; vapid?: string; later: (p: Promise<unknown>) => void };
 type AlertRow = Pick<Ride, "id" | "date" | "time" | "pickup" | "dropoff" | "driver_cents" | "driver_id" | "self_drive" | "status">;
 
 const rideRow = (c: Ctx, id: string) =>
@@ -48,6 +52,9 @@ async function savedCalendar(db: D1Database, userId: string): Promise<{ link: st
   const row = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(calendarKey(userId)).first<{ value: string }>();
   return row ? JSON.parse(row.value) : null;
 }
+
+/** A new password or a removed access also ends the way in through Google. */
+const NO_GOOGLE = "google_sub = NULL, google_email = NULL";
 
 /** Alerts go out after the answer, so the screen never waits for them. */
 const alert = (c: Ctx, to: To, kind: Alert, ride?: AlertRow | null) =>
@@ -160,9 +167,34 @@ const rideInput = z
 const ops = {
   me: op("public", none, async (_, c) => {
     const me = await currentUser(c.db, c.request);
-    if (me) return { me, ready: true };
+    const google = googleReady(c.env);
+    if (me) return { me, ready: true, google };
     const admin = await c.db.prepare("SELECT 1 AS x FROM users WHERE role = 'admin'").first();
-    return { me: null, ready: !!admin };
+    return { me: null, ready: !!admin, google };
+  }),
+
+  googleLogin: op("public", none, async (_, c) => {
+    if (!googleReady(c.env)) throw new ApiError("not_found", 404);
+    const { url, cookie } = await googleStart(c.env, c.request);
+    c.setCookie(cookie);
+    return { url };
+  }),
+
+  /** Asks for the password, so a phone left unlocked cannot gain a second way in. */
+  googleLink: op("any", z.object({ password: z.string().max(200) }), async (a, c) => {
+    if (!googleReady(c.env)) throw new ApiError("not_found", 404);
+    if (await tooManyAttempts(c.db, c.request, c.me.username)) throw new ApiError("too_many", 429);
+    const u = await c.db.prepare("SELECT pass_hash FROM users WHERE id = ?").bind(c.me.id).first<{ pass_hash: string }>();
+    if (!(await verifyPassword(a.password, u?.pass_hash ?? null))) throw new ApiError("bad_password", 403);
+    await clearAttempts(c.db, c.request, c.me.username);
+    const { url, cookie } = await googleStart(c.env, c.request, c.me.id);
+    c.setCookie(cookie);
+    return { url };
+  }),
+
+  googleUnlink: op("any", none, async (_, c) => {
+    await c.db.prepare(`UPDATE users SET ${NO_GOOGLE} WHERE id = ?`).bind(c.me.id).run();
+    return {};
   }),
 
   setup: op("public", z.object({ code: text(80), name, username, password }), async (a, c) => {
@@ -207,7 +239,7 @@ const ops = {
     const recovery = randomCode();
     await c.db.batch([
       c.db
-        .prepare("UPDATE users SET pass_hash = ?, recovery_hash = ? WHERE id = ?")
+        .prepare(`UPDATE users SET pass_hash = ?, recovery_hash = ?, ${NO_GOOGLE} WHERE id = ?`)
         .bind(await hashPassword(a.password), await sha256(cleanCode(recovery)), u.id),
       c.db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(u.id),
     ]);
@@ -590,11 +622,12 @@ const ops = {
           .bind(a.name, a.username, a.phone, a.vehicle, a.active ? 1 : 0, a.id, a.role),
       ];
       if (hash)
-        jobs.push(c.db.prepare("UPDATE users SET pass_hash=?, must_change=1, recovery_hash=NULL WHERE id=? AND role=?").bind(hash, a.id, a.role));
+        jobs.push(c.db.prepare(`UPDATE users SET pass_hash=?, must_change=1, recovery_hash=NULL, ${NO_GOOGLE} WHERE id=? AND role=?`).bind(hash, a.id, a.role));
       if (hash || !a.active)
         jobs.push(
           c.db.prepare("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE id = ? AND role = ?)").bind(a.id, a.role),
         );
+      if (!a.active) jobs.push(c.db.prepare(`UPDATE users SET ${NO_GOOGLE} WHERE id = ? AND role = ?`).bind(a.id, a.role));
       if (!a.active) jobs.push(c.db.prepare("DELETE FROM settings WHERE key = ?").bind(calendarKey(a.id)));
       if (!a.active) jobs.push(c.db.prepare("DELETE FROM offers WHERE driver_id = ? AND status = 'offered'").bind(a.id));
       await c.db.batch(jobs);
@@ -609,7 +642,7 @@ const ops = {
     const free = "NOT EXISTS (SELECT 1 FROM rides WHERE driver_id = ?1 AND status = 'assigned')";
     const [r] = await c.db.batch([
       c.db
-        .prepare(`UPDATE users SET deleted_at = ?2, active = 0, username = ?3, phone = '', vehicle = '', pass_hash = '' WHERE id = ?1 AND ${free}`)
+        .prepare(`UPDATE users SET deleted_at = ?2, active = 0, username = ?3, phone = '', vehicle = '', pass_hash = '', ${NO_GOOGLE} WHERE id = ?1 AND ${free}`)
         .bind(a.id, Date.now(), `driver-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`),
       c.db.prepare(`DELETE FROM push_subs WHERE session IN (SELECT token_hash FROM sessions WHERE user_id = ?1) AND ${free}`).bind(a.id),
       c.db.prepare(`DELETE FROM sessions WHERE user_id = ?1 AND ${free}`).bind(a.id),
@@ -782,7 +815,7 @@ export async function handleRpc(request: Request, env: Env, later: (p: Promise<u
     }
     const args = o.schema.safeParse(body.args ?? {});
     if (!args.success) throw new ApiError("invalid");
-    const data = await o.run(args.data, { db, setupHash: env.SETUP_HASH ?? "", request, me: me as Me, setCookie: (k) => cookies.push(k), vapid: env.VAPID_KEY, later });
+    const data = await o.run(args.data, { env, db, setupHash: env.SETUP_HASH ?? "", request, me: me as Me, setCookie: (k) => cookies.push(k), vapid: env.VAPID_KEY, later });
     return json({ data }, 200, cookies);
   } catch (e) {
     if (e instanceof ApiError) return json({ error: e.code }, e.status);

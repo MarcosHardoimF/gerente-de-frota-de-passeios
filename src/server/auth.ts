@@ -79,7 +79,7 @@ export async function currentUser(db: D1Database, request: Request): Promise<Me 
   if (!h) return null;
   return db
     .prepare(
-      `SELECT u.id, u.role, u.name, u.username, u.phone, u.must_change FROM sessions s
+      `SELECT u.id, u.role, u.name, u.username, u.phone, u.must_change, u.google_email FROM sessions s
        JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`,
     )
     .bind(h, Date.now())

@@ -12,6 +12,7 @@ export type Me = {
   username: string;
   phone: string;
   must_change: number;
+  google_email: string | null;
 };
 export type Driver = {
   id: string;

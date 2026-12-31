@@ -1,5 +1,6 @@
 import type { ExecutionContext, Fetcher, ScheduledController } from "@cloudflare/workers-types";
 import { handleCalendar, handleImage, handleRpc, type Env } from "./api";
+import { handleGoogle } from "./google";
 import { sendReminders } from "./reminder";
 
 /** Only / and /api/* reach this Worker; Cloudflare serves everything else from dist/ (see wrangler.jsonc). */
@@ -17,6 +18,7 @@ export default {
     if (pathname === "/api/rpc" && request.method === "POST") res = await handleRpc(request, env, (p) => ctx.waitUntil(p));
     else if (img && request.method === "GET") res = await handleImage(request, env, img[1]);
     else if (pathname === "/api/calendar" && request.method === "GET") res = await handleCalendar(request, env);
+    else if (pathname === "/api/google/callback" && request.method === "GET") res = await handleGoogle(request, env);
     else res = new Response("Not found", { status: 404 });
     res.headers.set("x-content-type-options", "nosniff");
     res.headers.set("strict-transport-security", "max-age=63072000; includeSubDomains");

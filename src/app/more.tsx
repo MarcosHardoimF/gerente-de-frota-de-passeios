@@ -1,11 +1,57 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Alerts } from "./alerts";
-import { PasswordForm } from "./auth";
+import { GoogleMark, PasswordForm } from "./auth";
 import { ReminderCard } from "./day";
 import { useT } from "./i18n";
 import { Btn, ConfirmBtn, CopyBtn, Empty, Field, Form, Icon, Sheet, Toggle, useAct, MessageLinks, rpc } from "./ui";
 import { hasAccess, type AdminData, type Driver, type Me } from "../shared";
+
+/** Appears only when Google sign-in is set up on the server. */
+function GoogleCard({ me }: { me: Me }) {
+  const { t } = useT();
+  const { act, busy } = useAct();
+  const [ask, setAsk] = useState(false);
+  const [password, setPassword] = useState("");
+  const q = useQuery({ queryKey: ["me"], queryFn: () => rpc<{ google: boolean }>("me"), staleTime: Infinity });
+  if (!q.data?.google) return null;
+  return (
+    <section className="card">
+      <h2>{t("google_title")}</h2>
+      {me.google_email === null ? (
+        <>
+          <p className="muted">{t("google_hint")}</p>
+          <Btn kind="soft" className="wide" onClick={() => setAsk(true)}>
+            <GoogleMark /> {t("google_link")}
+          </Btn>
+        </>
+      ) : (
+        <>
+          <p className="muted">
+            {t("google_on")} <strong className="email">{me.google_email}</strong>
+          </p>
+          <ConfirmBtn kind="soft" confirm={t("google_unlink_sure")} disabled={busy} onConfirm={() => act("googleUnlink", {}, t("google_off"))}>
+            {t("google_unlink")}
+          </ConfirmBtn>
+        </>
+      )}
+      {ask && (
+        <Sheet title={t("google_link")} onClose={() => setAsk(false)}>
+          <Form
+            busy={busy}
+            label={t("google_go")}
+            onSubmit={async () => {
+              const r = await act<{ url: string }>("googleLink", { password });
+              if (r) location.assign(r.url);
+            }}
+          >
+            <Field label={t("current_password")} type="password" value={password} onChange={setPassword} required autoComplete="current-password" hint={t("google_why")} />
+          </Form>
+        </Sheet>
+      )}
+    </section>
+  );
+}
 
 export function AccountCard({ me }: { me: Me }) {
   const { t } = useT();
@@ -32,6 +78,7 @@ export function AccountCard({ me }: { me: Me }) {
           </Btn>
         </div>
       </section>
+      <GoogleCard me={me} />
       {pw && (
         <Sheet title={t("change_password")} onClose={() => setPw(false)}>
           <PasswordForm onDone={() => setPw(false)} />

@@ -5,7 +5,7 @@ import { AdminApp } from "./admin";
 import { DriverApp } from "./driver";
 import { LangCtx, useT, type Lang } from "./i18n";
 import { useAutoUpdate } from "./update";
-import { Btn, rpc, ToastHost } from "./ui";
+import { Btn, rpc, ToastHost, useToast } from "./ui";
 import type { Me } from "../shared";
 
 export function App() {
@@ -42,12 +42,22 @@ export function App() {
 
 function Gate() {
   const { t } = useT();
+  const toast = useToast();
+  // Back from Google: say what happened once, and leave a clean address.
+  useEffect(() => {
+    const result = new URLSearchParams(location.search).get("google");
+    if (!result) return;
+    history.replaceState(null, "", "/");
+    if (result === "linked") toast(t("google_linked"));
+    else toast(t(result === "unknown" ? "google_unknown" : result === "used" ? "google_used" : "google_failed"), true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [recovery, setRecovery] = useState<string | null>(null);
   // The recovery code is shown only once, so nothing may reload that screen.
   useAutoUpdate(recovery !== null);
   const q = useQuery({
     queryKey: ["me"],
-    queryFn: () => rpc<{ me: Me | null; ready: boolean }>("me"),
+    queryFn: () => rpc<{ me: Me | null; ready: boolean; google: boolean }>("me"),
     refetchInterval: 5 * 60_000,
   });
   if (recovery) return <RecoveryScreen code={recovery} onDone={() => setRecovery(null)} />;
@@ -60,8 +70,8 @@ function Gate() {
     ) : (
       <div className="splash" aria-label={t("loading")} />
     );
-  const { me, ready } = q.data;
-  if (!me) return <AuthScreen ready={ready} onRecovery={setRecovery} />;
+  const { me, ready, google } = q.data;
+  if (!me) return <AuthScreen ready={ready} google={google} onRecovery={setRecovery} />;
   if (me.must_change) return <FirstPassword me={me} onRecovery={setRecovery} />;
   return me.role === "admin" ? <AdminApp key={me.id} me={me} /> : <DriverApp key={me.id} me={me} />;
 }
