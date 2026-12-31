@@ -216,14 +216,14 @@ export function Field({ label, hint, value, onChange, required, ...p }: FieldPro
     </label>
   );
 }
-export function Area({ label, value, onChange, placeholder }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string }) {
+export function Area({ label, value, onChange, placeholder, max = 500 }: { max?: number; label: string; value: string; onChange: (v: string) => void; placeholder?: string }) {
   const { t } = useT();
   return (
     <label className="field">
       <span>
         {label} <em>{t("optional")}</em>
       </span>
-      <textarea rows={2} maxLength={500} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      <textarea rows={2} maxLength={max} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
     </label>
   );
 }

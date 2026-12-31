@@ -423,10 +423,11 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
   const [picked, setPicked] = useState<string | null>(null);
   const [event, setEvent] = useState<CalendarEvent | null>(null);
   const copyEvent = (e: CalendarEvent) => {
-    const x = readEvent(e);
+    const { collect: cash, ...x } = readEvent(e, f.passenger, today);
     setPicked(x.passenger);
+    setCollect(cash);
     setEvent(e);
-    setF((o) => ({ ...o, ...x }));
+    setF((o) => ({ ...o, ...x, commission: "" }));
     toast(t("cal_picked"));
   };
   /** Everything from the earlier ride except the day and time. */
@@ -533,7 +534,7 @@ function RideForm({ r, today, onClose, onSaved }: { r: Ride | null; today: strin
           </>
           )}
         </fieldset>
-        <Area label={t("private_note")} value={f.private_note} onChange={set("private_note")} />
+        <Area label={t("private_note")} max={2000} value={f.private_note} onChange={set("private_note")} />
       </Form>
     </Sheet>
   );

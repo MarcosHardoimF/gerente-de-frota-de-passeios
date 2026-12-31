@@ -145,7 +145,7 @@ const rideInput = z
     pickup_note: text(200),
     dropoff: z.string().trim().min(1).max(300),
     notes: text(500),
-    private_note: text(500),
+    private_note: text(2000),
     collect: z.boolean(),
     plus_tip: z.boolean(),
     total_cents: cents,

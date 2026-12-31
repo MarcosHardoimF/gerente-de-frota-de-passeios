@@ -262,30 +262,82 @@ export type PastRide = Ride & { times: number };
 /** An event found in the owner's Google calendar. */
 export type CalendarEvent = { id: string; title: string; text: string; place: string; date: string; time: string };
 
+type EventRide = { passenger: string; phone: string; pickup: string; dropoff: string; pax: string; collect: boolean; total: string; pay: string; date?: string; time?: string; private_note: string };
+
 /**
- * Best guess at the ride inside a calendar event. It reads labels such as "From", "Pick up" or "To", on the same line
- * or the line above; anything unsure stays empty, and the form shows the original text next to it.
+ * Best guess at the ride inside a calendar event. Labels such as "From", "Pick up", "To" or "Collect" fill their own
+ * fields; whatever is not understood goes to the private note, so nothing in the event is lost.
  */
-export function readEvent(e: CalendarEvent): { passenger: string; phone: string; pickup: string; dropoff: string } {
-  const lines = e.text.split("\n").map((l) => l.trim());
+export function readEvent(e: CalendarEvent, typed: string, today: string): EventRide {
+  const lines = e.text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const used = new Set<number>();
   const after = (label: string) => {
     const re = new RegExp(`^(?:${label})\\s*(?:[:\\-–]\\s*(.*)|$)`, "i");
     for (let i = 0; i < lines.length; i++) {
-      const m = lines[i].match(re);
+      const m = used.has(i) ? null : lines[i].match(re);
       if (!m) continue;
-      const v = m[1] || lines.slice(i + 1).find(Boolean) || "";
-      return v.slice(0, 300);
+      used.add(i);
+      if (m[1]) return m[1].slice(0, 300);
+      if (i + 1 < lines.length) used.add(i + 1);
+      return (lines[i + 1] ?? "").slice(0, 300);
     }
     return "";
   };
-  const phone = `${e.title}\n${e.text}`.match(/\+?\d[\d\s().-]{8,17}\d/g)?.find((p) => {
-    const n = p.replace(/\D/g, "").length;
-    return n >= 10 && n <= 15 && !p.includes("\n");
-  });
+  /** Takes a piece out of the text; its line is only used up when nothing else is written there. */
+  const take = (re: RegExp) => {
+    for (let i = 0; i < lines.length; i++) {
+      const m = used.has(i) ? null : lines[i].match(re);
+      if (!m) continue;
+      if (!/[\p{L}\p{N}]/u.test(lines[i].replace(m[0], ""))) used.add(i);
+      return m;
+    }
+    return null;
+  };
+
+  let pickup = after("from|pick\\s*-?\\s*up|pu|de|origem|saída");
+  let dropoff = after("to|drop\\s*-?\\s*off|do|para|destino");
+  if (!pickup && !dropoff) {
+    // "From MCO to Miami", "MCO → Miami", or "From MCO" with "To Miami" on the next line.
+    const m = take(/^from\s+(.+?)\s+to\s+(.+)$/i) ?? take(/^(.+?)\s*(?:→|->|=>)\s*(.+)$/);
+    const i = m ? -1 : lines.findIndex((l, k) => /^from\s+\S/i.test(l) && /^to\s+\S/i.test(lines[k + 1] ?? ""));
+    if (m) [pickup, dropoff] = [m[1], m[2]];
+    else if (i >= 0) {
+      pickup = lines[i].replace(/^from\s+/i, "");
+      dropoff = lines[i + 1].replace(/^to\s+/i, "");
+      used.add(i).add(i + 1);
+    }
+  }
+
+  const tel = /(?:(?:phone|tel|cell|mobile|telefone|celular)\s*[:.]?\s*)?(\+?\d[\d ().-]{8,17}\d)/i;
+  const isTel = (m: RegExpMatchArray | null) => (m && /^\d{10,15}$/.test(m[1].replace(/\D/g, "")) ? m[1].trim() : "");
+  const inTitle = isTel(e.title.match(tel));
+  const phone = inTitle || isTel(take(tel));
+  const title = (inTitle ? e.title.replace(inTitle, "") : e.title).replace(/[\s,;:–-]+$/, "").trim();
+
+  const people = take(/\b(\d{1,2})\s*(?:people|persons?|passengers?|pax|pessoas?|passageiros?)\b/i) ?? take(/\b(?:people|passengers|pax|pessoas|passageiros)\s*[:\-]\s*(\d{1,2})\b/i);
+  const pax = people && +people[1] >= 1 && +people[1] <= 60 ? String(+people[1]) : "1";
+
+  // Only amounts that say what they are. A bare "$120" could be the client's price or the driver's pay.
+  const amount = "\\s*[:\\-]?\\s*\\$?\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)(?![\\d%])";
+  const cash = take(new RegExp(`\\b(?:collect|cobrar|receber)\\b${amount}`, "i"));
+  const price = cash ?? take(new RegExp(`\\b(?:total|price|fare|client paid|valor|preço|cliente pagou)${amount}`, "i"));
+  const pay = cash ? null : take(new RegExp(`\\b(?:driver pay|driver gets|pay driver|driver|motorista)${amount}`, "i"));
+
+  const fold = (x: string) => x.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const isName = fold(typed).split(/\s+/).every((w) => fold(title).includes(w));
+  const named = isName ? "" : after("name|passenger|client|nome|passageiro|cliente");
+  const rest = [!isName && title, pickup && e.place && e.place !== pickup && e.place !== dropoff && e.place, ...lines.filter((_, i) => !used.has(i))];
   return {
-    passenger: (phone ? e.title.replace(phone, "") : e.title).replace(/[\s,;:–-]+$/, "").trim().slice(0, 80),
-    phone: phone?.trim() ?? "",
-    pickup: after("from|pick\\s*-?\\s*up|pu|de|origem|saída") || e.place,
-    dropoff: after("to|drop\\s*-?\\s*off|do|para|destino"),
+    passenger: (isName ? title : named || typed.trim()).slice(0, 80),
+    phone,
+    pickup: (pickup || e.place).slice(0, 300),
+    dropoff: dropoff.slice(0, 300),
+    pax,
+    collect: !!cash,
+    total: price ? price[1].replace(/,/g, "") : "",
+    pay: pay ? pay[1].replace(/,/g, "") : "",
+    // An old event only brings the client back; a coming one is the ride itself.
+    ...(e.date >= today && { date: e.date, ...(e.time && { time: e.time }) }),
+    private_note: rest.filter(Boolean).join("\n").slice(0, 2000),
   };
 }

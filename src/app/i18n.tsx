@@ -187,7 +187,7 @@ const D = {
   cal_searching: ["Searching the calendar…", "Buscando na agenda…"],
   cal_none: ["Nothing in the calendar with this name", "Nada na agenda com esse nome"],
   cal_original: ["Text from the calendar", "Texto da agenda"],
-  cal_picked: ["Copied from the calendar. Check every field.", "Copiado da agenda. Confira todos os campos."],
+  cal_picked: ["Copied from the calendar. The rest is in the private note. Check every field.", "Copiado da agenda. O resto está na nota particular. Confira todos os campos."],
   e_cal_link: ["This address did not open. Copy the Secret address in iCal format again, not the public one.", "Este endereço não abriu. Copie de novo o Endereço secreto no formato iCal, e não o público."],
   e_cal_down: ["Google Calendar did not answer. Try again.", "O Google Agenda não respondeu. Tente de novo."],
   past_rides: ["Earlier rides", "Corridas anteriores"],
