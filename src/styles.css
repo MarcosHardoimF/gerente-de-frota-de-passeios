@@ -254,9 +254,12 @@ img { display: block; max-width: 100%; }
 .field input::placeholder, .field textarea::placeholder { color: var(--ink-2); opacity: 0.75; }
 .field :focus { outline: none; border-color: var(--in); }
 .form[data-tried] :invalid:not(fieldset) { border-color: var(--bad); background: var(--bad-bg); }
-.money .field { position: relative; }
+/* The sign shares the input's cell, so a label with two lines never pushes it out of place. */
+.money .field { grid-template-columns: minmax(0, 1fr); }
+.money .field > span { grid-row: 1; }
+.money .field > input { grid-area: 2 / 1; }
 .money input { padding-left: 30px; font-variant-numeric: tabular-nums; }
-.money .field::before { content: "$"; position: absolute; left: 14px; top: calc(0.9375rem * 1.45 + 6px + 14px); line-height: 1.4; color: var(--ink-2); }
+.money .field::before { content: "$"; grid-area: 2 / 1; place-self: center start; margin-left: 14px; line-height: 1.4; color: var(--ink-2); z-index: 1; pointer-events: none; }
 .pair:has(.field) { align-items: end; }
 fieldset { border: 0; border-block: 1px solid var(--line); margin: 0; padding: 18px 0; display: grid; gap: 14px; min-width: 0; }
 legend { font-weight: 700; float: left; padding: 0; }
