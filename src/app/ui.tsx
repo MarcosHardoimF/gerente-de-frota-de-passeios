@@ -86,6 +86,8 @@ export function useAct() {
     setBusy(true);
     try {
       const r = await rpc<T>(op, args);
+      // Two people can share a phone: nothing loaded for one may show up for the other.
+      if (op === "login" || op === "logout" || op === "recover") qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
       await qc.invalidateQueries();
       if (done) toast(done);
       return r;

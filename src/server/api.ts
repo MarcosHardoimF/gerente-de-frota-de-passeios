@@ -42,8 +42,10 @@ type AlertRow = Pick<Ride, "id" | "date" | "time" | "pickup" | "dropoff" | "driv
 
 const rideRow = (c: Ctx, id: string) =>
   c.db.prepare("SELECT id, date, time, pickup, dropoff, driver_cents, driver_id, self_drive, status FROM rides WHERE id = ?").bind(id).first<AlertRow>();
-async function savedCalendar(db: D1Database): Promise<{ link: string; name: string } | null> {
-  const row = await db.prepare("SELECT value FROM settings WHERE key = 'calendar'").first<{ value: string }>();
+/** Each administrator connects their own calendar; nobody reaches another person's. */
+const calendarKey = (userId: string) => `calendar:${userId}`;
+async function savedCalendar(db: D1Database, userId: string): Promise<{ link: string; name: string } | null> {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(calendarKey(userId)).first<{ value: string }>();
   return row ? JSON.parse(row.value) : null;
 }
 
@@ -440,18 +442,18 @@ const ops = {
   }),
 
   /** The secret address itself is never sent back to a screen. */
-  calendar: op("admin", none, async (_, c) => ({ name: (await savedCalendar(c.db))?.name ?? null })),
+  calendar: op("admin", none, async (_, c) => ({ name: (await savedCalendar(c.db, c.me.id))?.name ?? null })),
 
   /** Saved only after the calendar really opened, so a wrong address never stays. */
   setCalendar: op("admin", z.object({ link: z.string().trim().max(500) }), async (a, c) => {
     if (!a.link) {
-      await c.db.prepare("DELETE FROM settings WHERE key = 'calendar'").run();
+      await c.db.prepare("DELETE FROM settings WHERE key = ?").bind(calendarKey(c.me.id)).run();
       return { name: null };
     }
     const name = await calendarName(a.link);
     await c.db
-      .prepare("INSERT INTO settings (key, value) VALUES ('calendar', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
-      .bind(JSON.stringify({ link: a.link, name }))
+      .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+      .bind(calendarKey(c.me.id), JSON.stringify({ link: a.link, name }))
       .run();
     return { name };
   }),
@@ -593,6 +595,7 @@ const ops = {
         jobs.push(
           c.db.prepare("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE id = ? AND role = ?)").bind(a.id, a.role),
         );
+      if (!a.active) jobs.push(c.db.prepare("DELETE FROM settings WHERE key = ?").bind(calendarKey(a.id)));
       if (!a.active) jobs.push(c.db.prepare("DELETE FROM offers WHERE driver_id = ? AND status = 'offered'").bind(a.id));
       await c.db.batch(jobs);
       return { temp };
@@ -807,7 +810,7 @@ export async function handleCalendar(request: Request, env: Env): Promise<Respon
   if (!me) return json({ error: "signed_out" }, 401);
   if (me.role !== "admin" || me.must_change) return json({ error: "forbidden" }, 403);
   try {
-    const saved = await savedCalendar(env.DB);
+    const saved = await savedCalendar(env.DB, me.id);
     if (!saved) return json({ error: "not_found" }, 404);
     const res = await openCalendar(saved.link);
     return new Response(res.body, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });

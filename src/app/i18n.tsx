@@ -172,7 +172,7 @@ const D = {
   client_hint: ["Type the name of someone who already rode to copy the last ride", "Digite o nome de quem já viajou para copiar a última corrida"],
   client_copied: ["Copied. Set the day and time.", "Copiado. Confira o dia e a hora."],
   calendar: ["Google Calendar", "Google Agenda"],
-  cal_intro: ["Finds past clients from a calendar when you create a ride. It only reads; it changes nothing there.", "Busca clientes antigos da agenda ao criar uma corrida. Só consulta; não altera nada lá."],
+  cal_intro: ["Finds past clients from a calendar when you create a ride. It only reads; it changes nothing there. Only you use this calendar: each manager connects their own.", "Busca clientes antigos da agenda ao criar uma corrida. Só consulta; não altera nada lá. Só você usa esta agenda: cada administrador conecta a própria."],
   cal_how1: ["In Safari, open the calendar settings below. If the phone version appears, choose Request Desktop Website.", "No Safari, abra as configurações da agenda no botão abaixo. Se aparecer a versão de celular, escolha Solicitar Site para Computador."],
   cal_how2: ["On the left, tap the name of the calendar that has the rides.", "Na esquerda, toque no nome da agenda que tem as corridas."],
   cal_how3: ["At the end of the page, copy the Secret address in iCal format.", "No fim da página, copie o Endereço secreto no formato iCal."],
